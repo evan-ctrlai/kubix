@@ -65,12 +65,22 @@ Use `--all-namespaces` to explicitly expand the scope of namespaced resources.
 Nodes are cluster-scoped, and access still depends on your Kubernetes
 permissions.
 
-Press **Ctrl+K** to choose a context in the loaded kubeconfig; Enter opens it
-and Esc cancels. Context and effective namespace remain visible. Switching
-cancels old work and clears resources, conversation and captured evidence rather
-than mixing clusters. It does not update kubeconfig `current-context`. Kubix
-still operates on one context at a time, not a fleet-wide aggregate. Only use
-trusted kubeconfig files: their authentication plugins may execute local helpers.
+Press **Ctrl+K** to choose a context in the loaded kubeconfig. Press Enter or
+click a row to open it. Esc cancels. Kubix cancels outstanding investigations
+and checks the new context with one bounded Pod list. A successful read opens
+the context and clears the old conversation and evidence. A Pod list denial
+(403) also opens the context and displays the denial so you can browse other
+permitted resource kinds.
+
+If you cancel, authentication fails (401), or the API is unreachable, Kubix
+restores the prior conversation, captured evidence and draft. It reloads the
+previous page and checks the resource UID before restoring the selection and
+container. If Kubix cannot verify that UID, select a row before submitting
+the restored draft or clear the draft to ask a new question.
+
+Kubix uses one context at a time and leaves kubeconfig `current-context`
+unchanged. Only use trusted kubeconfig files because their authentication
+plugins may execute local helpers.
 
 In the resource pane, **]** loads the next page and **[** returns to a previous
 page. Each page replaces the rows rather than accumulating an unbounded list.

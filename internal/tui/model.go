@@ -45,6 +45,7 @@ type Model struct {
 	switchCancel                                                              context.CancelFunc
 	activeSessionCancel                                                       context.CancelFunc
 	pendingRestore                                                            *sessionSnapshot
+	pendingSelection                                                          *sessionSelection
 	pageCursor, nextCursor                                                    string
 	pageHistory                                                               []string
 	listLoading                                                               bool
@@ -176,6 +177,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(msg.errors) > 0 {
 			m.listNotice = oneLine(strings.Join(msg.errors, "; "), 500)
 		}
+		if m.pendingSelection != nil {
+			m.activity = "Reselect a row · previous target unverified"
+		}
 		return m, nil
 	case detailResultMsg:
 		if m.captured != nil || msg.generation != m.detailGeneration || !sameRef(m.selected, &msg.ref) {
@@ -290,6 +294,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			var cmd tea.Cmd
 			m.prompt, cmd = m.prompt.Update(msg)
+			if m.pendingSelection != nil && m.prompt.Value() == "" {
+				m.pendingSelection.hasDraft = false
+			}
 			return m, cmd
 		}
 		switch key {
@@ -361,6 +368,13 @@ func (m *Model) setFocus(focus pane) tea.Cmd {
 func (m *Model) ask() tea.Cmd {
 	question := strings.TrimSpace(m.prompt.Value())
 	if question != "" && !m.asking {
+		if m.pendingSelection != nil && m.pendingSelection.hasDraft {
+			if !m.listLoading {
+				m.activity = "Select a row or clear the restored draft."
+			}
+			return nil
+		}
+		m.pendingSelection = nil
 		m.prompt.SetValue("")
 	}
 	return m.askQuestion(question)
@@ -496,12 +510,17 @@ func (m *Model) cycleContainer() tea.Cmd {
 
 func (m *Model) setResources(resources []core.Resource) {
 	selectedKey := ""
+	m.cursor = 0
 	if m.selected != nil {
 		selectedKey = m.selected.Key()
+	} else if pending := m.pendingSelection; pending != nil {
+		m.cursor = -1
+		if pending.ref.UID != "" {
+			selectedKey = pending.ref.Key()
+		}
 	}
 	m.resources = nil
 	seen := map[string]bool{}
-	m.cursor = 0
 	for _, resource := range resources {
 		key := resource.Ref.Key()
 		if seen[key] {
@@ -549,6 +568,15 @@ func (m *Model) selectCurrent() {
 	}
 	m.containers, m.container = nil, ""
 	m.containerChosen = false
+	if pending := m.pendingSelection; pending != nil && selected != nil {
+		if pending.ref.UID != "" && sameRef(&pending.ref, selected) {
+			m.containers, m.container = pending.containers, pending.container
+			m.containerChosen = pending.containerChosen
+		} else {
+			m.activity = "Selected " + selected.DisplayName()
+		}
+		m.pendingSelection = nil
+	}
 	if m.captured != nil {
 		return
 	}

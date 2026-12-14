@@ -116,9 +116,9 @@ func (b *Backend) resourceCursorSession() (string, error) {
 	return b.paginationSession, b.paginationSessionErr
 }
 
-func resourcePageFailure(err error) core.ToolResult {
+func resourcePageFailure(err error) core.ResourcePage {
 	if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
-		return invalid("list_resources", "The resource continuation expired (410); refresh to start a new snapshot")
+		return core.ResourcePage{Result: invalid("list_resources", "The resource continuation expired (410); refresh to start a new snapshot")}
 	}
-	return failure("list_resources", err)
+	return core.ResourcePage{Result: failure("list_resources", err), Forbidden: apierrors.IsForbidden(err)}
 }

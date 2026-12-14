@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -16,6 +17,30 @@ import (
 	ktesting "k8s.io/client-go/testing"
 	"kubix/internal/core"
 )
+
+func TestResourcePageDistinguishesForbiddenFromAuthenticationFailure(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			b := httpBackend(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/namespaces/apps/pods" || r.URL.Query().Get("limit") != "50" {
+					t.Errorf("unexpected read: %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				_ = json.NewEncoder(w).Encode(metav1.Status{
+					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+					Status:   metav1.StatusFailure, Code: int32(code), Message: "private server detail",
+				})
+			})
+			page := b.ListResourcesPage(context.Background(), "pods", "", "", 50, "")
+			message := strings.Join(page.Result.Errors, " ")
+			if page.Forbidden != (code == http.StatusForbidden) || message == "" || strings.Contains(message, "private") ||
+				(code == http.StatusUnauthorized && !strings.Contains(message, "401")) {
+				t.Fatalf("incorrect page failure: %+v", page)
+			}
+		})
+	}
+}
 
 func TestExplicitPaginationBeyondFirstFifty(t *testing.T) {
 	api := fake.NewClientset()

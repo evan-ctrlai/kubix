@@ -331,3 +331,205 @@ func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
 		t.Fatal("mouse context selection did not activate chosen context")
 	}
 }
+
+func failedSwitch(t *testing.T, m *Model) tea.Cmd {
+	t.Helper()
+	m.ConfigureContexts([]ContextChoice{{Name: "broken"}}, func(context.Context, string) (Session, error) {
+		return Session{}, errors.New("unavailable")
+	})
+	m.showContexts()
+	_, refresh := m.Update(m.contextKey("enter")())
+	return refresh
+}
+
+func TestRollbackRevalidatesDraftTargetAndContainer(t *testing.T) {
+	m, b, a := testModel(t)
+	b.resources = []core.Resource{b.resources[1], b.resources[0]}
+	m.setResources(b.resources)
+	want := b.resources[1].Ref
+	runCommand(t, m, m.inspect("details"))
+	m.cycleContainer()
+	publishCapture(m, testCapture("saved", "original"), "Original failure [E1].")
+	m.openCaptured(findAnchor(t, m, "saved", "E1").item)
+	m.setFocus(promptPane)
+	m.prompt.SetValue("Why is this pod restarting?")
+	refresh := failedSwitch(t, m)
+	if press(m, "enter") != nil || m.prompt.Value() == "" {
+		t.Fatal("submitted a restored draft before verifying its target")
+	}
+	b.resources = append([]core.Resource{fakePod("new")}, b.resources...)
+	runCommand(t, m, refresh)
+	if !sameRef(m.selected, &want) || m.cursor != 2 || !m.containerChosen || m.container != "sidecar" || m.captured == nil {
+		t.Fatalf("lost target after refresh: selected=%+v cursor=%d container=%q", m.selected, m.cursor, m.container)
+	}
+	runCommand(t, m, press(m, "enter"))
+	if len(a.selections) != 1 || !sameRef(a.selections[0], &want) {
+		t.Fatalf("follow-up used a different Pod: %v", a.selections)
+	}
+}
+
+func TestRollbackRequiresReselectionAfterReplacement(t *testing.T) {
+	m, b, a := testModel(t)
+	m.moveCursor(1)
+	m.prompt.SetValue("Why is this pod restarting?")
+	refresh := failedSwitch(t, m)
+	b.resources[1].Ref.UID = "replacement"
+	runCommand(t, m, refresh)
+	if m.selected != nil || m.cursor != -1 || press(m, "enter") != nil || m.prompt.Value() == "" {
+		t.Fatal("a different Pod inherited the original draft")
+	}
+	press(m, "esc")
+	press(m, "j")
+	press(m, "/")
+	runCommand(t, m, press(m, "enter"))
+	if len(a.selections) != 1 || !sameRef(a.selections[0], &b.resources[0].Ref) {
+		t.Fatal("explicit reselection did not unblock the draft")
+	}
+}
+
+func TestCancelledSwitchRestoresPageAndResolvesInterruptedTurn(t *testing.T) {
+	b := &pageBackend{fakeBackend: newFakeBackend()}
+	m := New(context.Background(), b, &fakeInvestigator{backend: b.fakeBackend}, false)
+	defer m.Close()
+	runCommand(t, m, m.refresh())
+	runCommand(t, m, m.nextPage())
+	m.askQuestion("Why is this pod restarting?")
+	oldGen := m.askGeneration
+	m.prompt.SetValue("next question")
+	m.ConfigureContexts([]ContextChoice{{Name: "other"}}, func(context.Context, string) (Session, error) { return Session{}, nil })
+	m.showContexts()
+	m.contextKey("enter")
+	runCommand(t, m, m.contextKey("esc"))
+	m.Update(answerMsg{generation: oldGen, answer: core.Answer{Text: "stale"}})
+	if m.asking || len(m.turns) != 1 || !strings.Contains(strings.ToLower(m.turns[0].answer), "cancel") || m.prompt.Value() != "next question" {
+		t.Fatalf("interrupted turn or draft not recovered: %+v", m.turns)
+	}
+	if m.selected == nil || m.selected.Name != "second" || m.pageCursor != "page-two" || len(m.pageHistory) != 1 {
+		t.Fatalf("lost current page: %v", b.cursors)
+	}
+	runCommand(t, m, m.previousPage())
+	if m.selected == nil || m.selected.Name != "first" {
+		t.Fatal("lost previous page")
+	}
+}
+
+func TestContextMenuIgnoresHiddenRowsAndFrame(t *testing.T) {
+	m, _, _ := testModel(t)
+	m.ConfigureContexts([]ContextChoice{{Name: "one"}, {Name: "two"}}, func(context.Context, string) (Session, error) { return Session{}, nil })
+	m.showContexts()
+	for _, size := range [][2]int{{64, 30}, {100, 21}, {65, 22}} {
+		m.resize(size[0], size[1])
+		r := m.contextRect()
+		xs := []int{r.x, r.x + 1, r.x + r.w - 2, r.x + r.w - 1}
+		if size[0] < 65 || size[1] < 22 {
+			xs = append(xs, r.x+4)
+			if press(m, "enter") != nil || m.switching {
+				t.Fatal("Enter activated a hidden context")
+			}
+		}
+		for _, x := range xs {
+			_, cmd := m.Update(tea.MouseMsg{X: x, Y: r.y + 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			if cmd != nil || m.switching || !m.contextMenu || m.contextChoice != 0 {
+				t.Fatalf("inactive click selected a context at width/height %v x=%d", size, x)
+			}
+		}
+	}
+}
+
+type switchBackend struct {
+	*fakeBackend
+	page    core.ResourcePage
+	reads   int
+	started chan struct{}
+}
+
+func (b *switchBackend) ListResourcesPage(ctx context.Context, kind, ns, query string, limit int, cursor string) core.ResourcePage {
+	if kind != "pods" || ns != b.Namespace() || query != "" || limit != 50 || cursor != "" {
+		panic("unexpected initial read")
+	}
+	b.reads++
+	if b.started != nil {
+		close(b.started)
+		<-ctx.Done()
+	}
+	return b.page
+}
+
+func TestCancelDuringFirstReadIgnoresLatePage(t *testing.T) {
+	m, old, _ := testModel(t)
+	next := &switchBackend{fakeBackend: newFakeBackend(), started: make(chan struct{})}
+	next.page.Result.Resources = []core.Resource{fakePod("stale")}
+	a := closingAgent(next.fakeBackend)
+	m.ConfigureContexts([]ContextChoice{{Name: "other"}}, func(context.Context, string) (Session, error) {
+		return Session{next, a}, nil
+	})
+	m.showContexts()
+	cmd := m.contextKey("enter")
+	result := make(chan tea.Msg, 1)
+	go func() { result <- cmd() }()
+	select {
+	case <-next.started:
+	case <-time.After(time.Second):
+		t.Fatal("new context did not start its first read")
+	}
+	runCommand(t, m, press(m, "esc"))
+	select {
+	case msg := <-result:
+		_, late := m.Update(msg)
+		runCommand(t, m, late)
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not interrupt first read")
+	}
+	assertClosed(t, a)
+	if m.backend != old || m.selected == nil || m.selected.Name != old.resources[0].Ref.Name || m.contexts[0].Current {
+		t.Fatal("late first page replaced the original session")
+	}
+}
+
+func TestContextSwitchChecksFirstReadBeforeDiscardingSession(t *testing.T) {
+	for _, failure := range []string{"unreachable", "unauthorized"} {
+		t.Run(failure, func(t *testing.T) {
+			m, old, _ := testModel(t)
+			m.prompt.SetValue("saved")
+			next := &switchBackend{fakeBackend: newFakeBackend(), page: core.ResourcePage{Result: core.ErrorResult("list_resources", failure)}}
+			a := closingAgent(next.fakeBackend)
+			m.ConfigureContexts([]ContextChoice{{Name: "other"}}, func(context.Context, string) (Session, error) {
+				return Session{next, a}, nil
+			})
+			m.showContexts()
+			_, refresh := m.Update(m.contextKey("enter")())
+			runCommand(t, m, refresh)
+			if m.backend != old || m.prompt.Value() != "saved" || next.reads != 1 || m.contexts[0].Current {
+				t.Fatal("discarded old session before validating new context")
+			}
+			assertClosed(t, a)
+		})
+	}
+}
+
+func TestSwitchReusesFirstPageAndAllowsRestrictedContext(t *testing.T) {
+	for _, forbidden := range []bool{false, true} {
+		m, _, _ := testModel(t)
+		next := &switchBackend{fakeBackend: newFakeBackend()}
+		next.page = core.ResourcePage{Result: core.ToolResult{Resources: []core.Resource{fakePod("new")}}, NextCursor: "next"}
+		if forbidden {
+			next.page = core.ResourcePage{Result: core.ErrorResult("list_resources", "denied"), Forbidden: true}
+		}
+		m.ConfigureContexts([]ContextChoice{{Name: "new"}}, func(context.Context, string) (Session, error) {
+			return Session{next, closingAgent(next.fakeBackend)}, nil
+		})
+		m.showContexts()
+		_, refresh := m.Update(m.contextKey("enter")())
+		runCommand(t, m, refresh)
+		if m.backend != next || next.reads != 1 || !m.contexts[0].Current || m.listLoading {
+			t.Fatalf("switch did not reuse first read: reads=%d forbidden=%v", next.reads, forbidden)
+		}
+		if forbidden {
+			if m.selected != nil || !strings.Contains(m.listNotice, "denied") {
+				t.Fatal("restricted context lost its access notice")
+			}
+		} else if m.selected == nil || m.selected.Name != "new" || m.nextCursor != "next" {
+			t.Fatal("lost first page or continuation")
+		}
+	}
+}

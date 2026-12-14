@@ -164,7 +164,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 		return core.ResourcePage{Result: invalid(tool, "query must be at most 200 characters")}
 	}
 	if ctx.Err() != nil {
-		return core.ResourcePage{Result: resourcePageFailure(ctx.Err())}
+		return resourcePageFailure(ctx.Err())
 	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -176,7 +176,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "pods":
 		list, readErr := b.client.CoreV1().Pods(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -185,7 +185,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "deployments":
 		list, readErr := b.client.AppsV1().Deployments(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -194,7 +194,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "replicasets":
 		list, readErr := b.client.AppsV1().ReplicaSets(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -203,7 +203,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "services":
 		list, readErr := b.client.CoreV1().Services(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -212,7 +212,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "endpointslices":
 		list, readErr := b.client.DiscoveryV1().EndpointSlices(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -221,7 +221,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "events":
 		list, readErr := b.client.CoreV1().Events(scope).List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
@@ -230,7 +230,7 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 	case "nodes":
 		list, readErr := b.client.CoreV1().Nodes().List(ctx, opts)
 		if readErr != nil {
-			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+			return resourcePageFailure(readErr)
 		}
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {

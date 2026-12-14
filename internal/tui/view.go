@@ -78,11 +78,15 @@ func (m *Model) setFormattedDetail(text string) {
 	m.inspector.GotoTop()
 }
 
+func (m *Model) workspaceVisible() bool {
+	return m.width >= 65 && m.height >= 22
+}
+
 func (m *Model) View() string {
 	if m.quitting {
 		return ""
 	}
-	if m.width < 65 || m.height < 22 {
+	if !m.workspaceVisible() {
 		return fitBlock("KUBIX\nResize the terminal to at least 65 × 22.\nCtrl+Q to quit.", m.width, m.height)
 	}
 	lines := m.header()

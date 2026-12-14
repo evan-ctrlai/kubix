@@ -86,6 +86,20 @@ func answerCommand(ctx context.Context, generation uint64, events chan string, r
 	}
 }
 
+func readPage(ctx context.Context, backend core.Backend, kind, namespace, cursor string) core.ResourcePage {
+	if pager, ok := backend.(core.ResourcePageReader); ok {
+		return pager.ListResourcesPage(ctx, kind, namespace, "", 50, cursor)
+	}
+	return core.ResourcePage{Result: backend.ListResources(ctx, kind, namespace, "", 50)}
+}
+
+func pageResult(generation uint64, page core.ResourcePage) listResultMsg {
+	return listResultMsg{
+		generation: generation, resources: page.Result.Resources, errors: page.Result.Errors,
+		limited: limited(page.Result), nextCursor: page.NextCursor,
+	}
+}
+
 func listCommand(ctx context.Context, backend core.Backend, generation uint64, kind, namespace string, refs []core.ResourceRef, cursors ...string) tea.Cmd {
 	return func() (message tea.Msg) {
 		defer func() {
@@ -93,22 +107,14 @@ func listCommand(ctx context.Context, backend core.Backend, generation uint64, k
 				message = listResultMsg{generation: generation, errors: []string{"Unable to refresh. Check context, scope, and read permissions."}}
 			}
 		}()
-		result := listResultMsg{generation: generation}
 		if kind != "discovered" {
-			var read core.ToolResult
-			if pager, ok := backend.(core.ResourcePageReader); ok {
-				cursor := ""
-				if len(cursors) > 0 {
-					cursor = cursors[0]
-				}
-				page := pager.ListResourcesPage(ctx, kind, namespace, "", 50, cursor)
-				read, result.nextCursor = page.Result, page.NextCursor
-			} else {
-				read = backend.ListResources(ctx, kind, namespace, "", 50)
+			cursor := ""
+			if len(cursors) > 0 {
+				cursor = cursors[0]
 			}
-			result.resources, result.errors, result.limited = read.Resources, read.Errors, limited(read)
-			return result
+			return pageResult(generation, readPage(ctx, backend, kind, namespace, cursor))
 		}
+		result := listResultMsg{generation: generation}
 		result.limited = len(refs) > 50
 		for _, ref := range refs[:min(len(refs), 50)] {
 			if ctx.Err() != nil {

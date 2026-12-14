@@ -10,6 +10,9 @@ const MaxResourceCursorBytes = 8192
 type ResourcePage struct {
 	Result     ToolResult
 	NextCursor string
+	// Forbidden means the API responded but denied this particular read.
+	// Other resources may still be accessible in the same context.
+	Forbidden bool
 }
 
 // ResourcePageReader is an optional capability for explicit UI pagination.

@@ -19,10 +19,23 @@ type sessionSnapshot struct {
 	lastAnswer    *core.Answer
 	discovered    []core.ResourceRef
 	kind          string
+	pageCursor    string
+	pageHistory   []string
+	selection     *sessionSelection
 	captured      *capturedEvidence
 	detailText    string
 	inspectorMode string
 	promptValue   string
+}
+
+// A saved target is not a live selection until the retained backend confirms
+// its UID. In particular, a Pod may have been replaced under the same name.
+type sessionSelection struct {
+	ref             core.ResourceRef
+	containers      []string
+	container       string
+	containerChosen bool
+	hasDraft        bool
 }
 
 // ContextChoice is a configured context and its effective namespace scope.
@@ -40,6 +53,7 @@ type SessionOpener func(context.Context, string) (Session, error)
 type sessionResultMsg struct {
 	generation uint64
 	session    Session
+	firstPage  core.ResourcePage
 	err        error
 }
 
@@ -73,11 +87,11 @@ func (m *Model) contextKey(key string) tea.Cmd {
 			m.switching = false
 			m.restoreSession()
 			m.activity = "Context switch cancelled; previous context retained"
-			return m.refresh()
+			return m.loadPage()
 		}
 		return nil
 	}
-	if m.switching {
+	if m.switching || !m.workspaceVisible() {
 		return nil
 	}
 	switch key {
@@ -101,6 +115,9 @@ func (m *Model) contextWindow() (int, int) {
 	return start, end
 }
 func (m *Model) contextMouse(msg tea.MouseMsg) tea.Cmd {
+	if !m.workspaceVisible() {
+		return nil
+	}
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
 		if len(m.contexts) > 0 {
@@ -120,14 +137,11 @@ func (m *Model) contextMouse(msg tea.MouseMsg) tea.Cmd {
 			return nil
 		}
 		start, end := m.contextWindow()
-		// Border (1) + header lines (2); each context entry occupies 2 rows.
-		row := msg.Y - area.y - 3
-		if row >= 0 {
-			idx := start + row/2
-			if idx >= start && idx < end {
-				m.contextChoice = idx
-				return m.beginSwitch()
-			}
+		// Exclude the frame, horizontal padding and two header lines.
+		items := rect{area.x + 2, area.y + 3, area.w - 4, 2 * (end - start)}
+		if items.contains(msg.X, msg.Y) {
+			m.contextChoice = start + (msg.Y-items.y)/2
+			return m.beginSwitch()
 		}
 	}
 	return nil
@@ -138,9 +152,21 @@ func (m *Model) snapshotSession() *sessionSnapshot {
 		lastAnswer:    m.lastAnswer,
 		discovered:    append([]core.ResourceRef(nil), m.discovered...),
 		kind:          m.kind,
+		pageCursor:    m.pageCursor,
+		pageHistory:   m.pageHistory,
+		selection:     m.pendingSelection,
 		detailText:    m.detailText,
 		inspectorMode: m.inspectorMode,
 		promptValue:   m.prompt.Value(),
+	}
+	if m.asking && len(snap.turns) > 0 {
+		snap.turns[len(snap.turns)-1].answer = "Investigation cancelled by context switch."
+	}
+	if m.selected != nil {
+		snap.selection = &sessionSelection{
+			ref: *m.selected, containers: m.containers, container: m.container,
+			containerChosen: m.containerChosen, hasDraft: m.prompt.Value() != "",
+		}
 	}
 	if m.captured != nil {
 		copied := *m.captured
@@ -157,6 +183,8 @@ func (m *Model) restoreSession() {
 	m.turns = snap.turns
 	m.lastAnswer = snap.lastAnswer
 	m.discovered = snap.discovered
+	m.pageCursor, m.pageHistory = snap.pageCursor, snap.pageHistory
+	m.pendingSelection = snap.selection
 	if snap.kind != "" {
 		m.kind = snap.kind
 	}
@@ -178,6 +206,7 @@ func (m *Model) clearSessionView() {
 	m.listLoading = false
 	m.resources = nil
 	m.selected = nil
+	m.pendingSelection = nil
 	m.cursor = -1
 	m.tableTop = 0
 	m.table.SetRows(nil)
@@ -231,7 +260,26 @@ func (m *Model) beginSwitch() tea.Cmd {
 				}
 			}()
 		}
-		return sessionResultMsg{generation, session, err}
+		if err == nil {
+			err = ctx.Err()
+		}
+		result := sessionResultMsg{generation: generation, session: session, err: err}
+		if err != nil || session.Backend == nil || session.Investigator == nil {
+			return result
+		}
+		// Creating a client is local. Keep the old session until the first
+		// bounded Pod list succeeds or the API explicitly denies that read.
+		page := readPage(ctx, session.Backend, "pods", session.Backend.Namespace(), "")
+		if err := ctx.Err(); err != nil {
+			result.err = err
+			return result
+		}
+		if len(page.Result.Errors) > 0 && len(page.Result.Resources) == 0 && !page.Forbidden {
+			result.err = fmt.Errorf("initial context read failed")
+			return result
+		}
+		result.firstPage = page
+		return result
 	}
 }
 func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
@@ -245,7 +293,7 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 		m.switchCancel = nil
 		m.restoreSession()
 		m.activity = "Context switch failed; previous context retained (check configuration and access)"
-		return m.refresh()
+		return m.loadPage()
 	}
 	m.pendingRestore = nil
 	if m.activeSessionCancel != nil {
@@ -259,7 +307,11 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 		m.contexts[i].Current = i == m.contextChoice
 	}
 	m.activity = "Context switched; previous conversation and evidence cleared"
-	return m.refresh()
+	m.listGeneration++
+	m.listLoading = true
+	m.listNotice = "Loading pods…"
+	initial := pageResult(m.listGeneration, msg.firstPage)
+	return func() tea.Msg { return initial }
 }
 func (m *Model) contextMenuView() string {
 	area := m.contextRect()
