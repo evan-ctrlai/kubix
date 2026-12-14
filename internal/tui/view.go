@@ -90,7 +90,7 @@ func (m *Model) View() string {
 		lines = append(lines, strings.Repeat(" ", m.width))
 	}
 	if m.help {
-		help := "EXPLORE WITH KUBIX\n\nAsk a question to discover resources. Follow-ups include the selected resource.\n\n/             Focus the question field\nEsc           Focus resources\nTab           Next pane (question, resources, logs, conversation)\n↑ / ↓         Select a resource or scroll the focused pane\ni             Investigate the selected pod and its logs\ne             Choose captured evidence from an earlier answer\nEnter / d     Live resource details\nl / p         Live current / previous pod logs\nc             Select / cycle pod containers\nk             Cycle resource kinds and AI discoveries\nCtrl+K        Choose context and namespace scope\n[ / ]         Previous / next bounded resource page\nCtrl+R        Refresh the displayed resources\n? / Esc       Close this help\nCtrl+Q        Quit\n\nClick a citation such as [E1] to inspect its original captured data.\nCaptured evidence stays fixed; d/l/p opens live data for the selected row.\nThe mouse wheel scrolls the pane under the pointer."
+		help := "EXPLORE WITH KUBIX\n\nAsk a question to discover resources. Follow-ups include the selected resource.\n\n/             Focus the question field\nEsc           Focus resources\nTab           Next pane (question, resources, logs, conversation)\n↑ / ↓ / j / k Select a resource or scroll the focused pane\ni             Investigate the selected pod and its logs\ne             Choose captured evidence from an earlier answer\nEnter / d     Live resource details\nl / p         Live current / previous pod logs\nc             Select / cycle pod containers\nK             Cycle resource kinds and AI discoveries\nCtrl+K        Choose context and namespace scope\n[ / ]         Previous / next bounded resource page\nCtrl+R        Refresh the displayed resources\n? / Esc       Close this help\nCtrl+Q        Quit\n\nClick a citation such as [E1] to inspect its original captured data.\nCaptured evidence stays fixed; d/l/p opens live data for the selected row.\nThe mouse wheel scrolls the pane under the pointer."
 		lines = append(lines, " "+strings.ReplaceAll(frame(pad(ansi.Hardwrap(help, m.width-8, true), m.width-4), m.width-2, m.bodyHeight, true), "\n", "\n ")+" ")
 	} else {
 		left := m.conversationPanel()
@@ -112,9 +112,8 @@ func (m *Model) View() string {
 		view = overlay(view, m.evidenceMenuView(), m.evidenceRect())
 	}
 	if m.contextMenu {
-		w := min(m.width-4, 100)
-		h := min(m.height-4, 15)
-		view = overlay(view, frame(pad(m.contextMenuView(), w-2), w, h, true), rect{x: (m.width - w) / 2, y: 2, w: w, h: h})
+		area := m.contextRect()
+		view = overlay(view, panel(pad(m.contextMenuView(), area.w-2), area.w, area.h, cyan, headerBG), area)
 	}
 	return paint(view, background)
 }
@@ -125,7 +124,7 @@ func (m *Model) header() []string {
 		namespace = "all namespaces"
 	}
 	scope := oneLine(m.backend.ContextName()+"  /  "+namespace, 300)
-	brand := cyanStyle.Render("◈  KUBIX")
+	brand := cyanStyle.Render("♦  KUBIX")
 	mode := limeStyle.Render(oneLine(m.investigator.ModeLabel(), 120))
 	var lines []string
 	if m.layout.roomy {
@@ -342,16 +341,21 @@ func surface(text string, width int, bg lipgloss.Color) string {
 }
 
 // Nested Lip Gloss styles reset terminal colors when they close. Restore the
-// containing surface after each reset so padded headers and inputs stay filled.
+// containing surface after each reset, and reset at every line boundary so
+// nested panels cannot bleed their background into surrounding padding.
 func paint(content string, bg lipgloss.Color) string {
 	profile := lipgloss.ColorProfile()
 	if profile == termenv.Ascii {
 		return content
 	}
 	base := "\x1b[" + profile.Convert(termenv.RGBColor(textColor)).Sequence(false) + ";" + profile.Convert(termenv.RGBColor(bg)).Sequence(true) + "m"
-	content = strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+base)
-	content = strings.ReplaceAll(content, "\x1b[m", "\x1b[m"+base)
-	return base + content + "\x1b[0m"
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		line = strings.ReplaceAll(line, "\x1b[0m", "\x1b[0m"+base)
+		line = strings.ReplaceAll(line, "\x1b[m", "\x1b[m"+base)
+		lines[i] = base + line + "\x1b[0m"
+	}
+	return strings.Join(lines, "\n")
 }
 
 func center(text string, width int) string {

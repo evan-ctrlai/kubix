@@ -44,6 +44,7 @@ type Model struct {
 	switchGeneration                                                          uint64
 	switchCancel                                                              context.CancelFunc
 	activeSessionCancel                                                       context.CancelFunc
+	pendingRestore                                                            *sessionSnapshot
 	pageCursor, nextCursor                                                    string
 	pageHistory                                                               []string
 	listLoading                                                               bool
@@ -129,6 +130,7 @@ func (m *Model) Init() tea.Cmd { return tea.Batch(textinput.Blink, m.refresh()) 
 
 // Close cancels any outstanding Kubernetes or model calls.
 func (m *Model) Close() {
+	m.pendingRestore = nil
 	m.cancel()
 	if m.switchCancel != nil {
 		m.switchCancel()
@@ -228,6 +230,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.renderConversation(true)
 		return m, nil
 	case tea.MouseMsg:
+		if m.contextMenu && !m.switching {
+			return m, m.contextMouse(msg)
+		}
 		if !m.help && !m.contextMenu && !m.switching {
 			return m, m.mouse(msg)
 		}
@@ -254,9 +259,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "esc":
 				m.kindMenu = false
-			case "up":
+			case "up", "k":
 				m.kindChoice = (m.kindChoice + len(resourceKinds) - 1) % len(resourceKinds)
-			case "down", "j", "k":
+			case "down", "j":
 				m.kindChoice = (m.kindChoice + 1) % len(resourceKinds)
 			case "enter":
 				return m, m.chooseKind()
@@ -297,7 +302,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.nextPage()
 		case "[":
 			return m, m.previousPage()
-		case "k":
+		case "K":
 			return m, m.cycleKind()
 		case "d", "enter":
 			return m, m.inspect("details")
@@ -315,14 +320,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.focus == resourcesPane {
 			switch key {
-			case "up":
+			case "up", "k":
 				m.moveCursor(-1)
 			case "down", "j":
 				m.moveCursor(1)
 			case "pgup":
-				m.moveCursor(-max(1, m.table.Height()))
+				m.moveCursor(-max(1, m.layout.resourceRows.h))
 			case "pgdown":
-				m.moveCursor(max(1, m.table.Height()))
+				m.moveCursor(max(1, m.layout.resourceRows.h))
 			case "home", "g":
 				m.moveCursor(-len(m.resources))
 			case "end", "G":
@@ -556,7 +561,7 @@ func (m *Model) selectCurrent() {
 }
 
 func (m *Model) syncTable() {
-	count := max(1, m.table.Height())
+	count := max(1, m.layout.resourceRows.h)
 	if m.cursor < m.tableTop {
 		m.tableTop = max(0, m.cursor)
 	}

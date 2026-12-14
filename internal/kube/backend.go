@@ -103,7 +103,7 @@ func (b *Backend) scope(kind, namespace string) (string, error) {
 	switch kind {
 	case "pods", "deployments", "replicasets", "services", "endpointslices", "events", "nodes":
 	default:
-		return "", errors.New("allowed kinds: pods, deployments, replicasets, services, events, nodes")
+		return "", errors.New("allowed kinds: pods, deployments, replicasets, services, endpointslices, events, nodes")
 	}
 	if namespace == "" {
 		namespace = b.namespace

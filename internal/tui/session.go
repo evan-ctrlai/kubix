@@ -3,10 +3,27 @@ package tui
 import (
 	"context"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
-	"kubix/internal/core"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"kubix/internal/core"
 )
+
+// sessionSnapshot preserves the previous context's session-local conversation
+// and captured evidence while a switch is in flight, so a failed or canceled
+// switch does not destroy the user's work on the retained context.
+type sessionSnapshot struct {
+	turns         []turn
+	lastAnswer    *core.Answer
+	discovered    []core.ResourceRef
+	kind          string
+	captured      *capturedEvidence
+	detailText    string
+	inspectorMode string
+	promptValue   string
+}
 
 // ContextChoice is a configured context and its effective namespace scope.
 type ContextChoice struct {
@@ -52,7 +69,9 @@ func (m *Model) contextKey(key string) tea.Cmd {
 		if m.switching {
 			m.switchGeneration++
 			m.switchCancel()
+			m.switchCancel = nil
 			m.switching = false
+			m.restoreSession()
 			m.activity = "Context switch cancelled; previous context retained"
 			return m.refresh()
 		}
@@ -62,14 +81,92 @@ func (m *Model) contextKey(key string) tea.Cmd {
 		return nil
 	}
 	switch key {
-	case "up":
+	case "up", "k":
 		m.contextChoice = (m.contextChoice + len(m.contexts) - 1) % len(m.contexts)
-	case "down":
+	case "down", "j":
 		m.contextChoice = (m.contextChoice + 1) % len(m.contexts)
 	case "enter":
 		return m.beginSwitch()
 	}
 	return nil
+}
+func (m *Model) contextRect() rect {
+	w := min(m.width-4, 100)
+	h := min(m.height-4, 15)
+	return rect{x: (m.width - w) / 2, y: 2, w: w, h: h}
+}
+func (m *Model) contextWindow() (int, int) {
+	start := max(0, m.contextChoice-2)
+	end := min(len(m.contexts), start+5)
+	return start, end
+}
+func (m *Model) contextMouse(msg tea.MouseMsg) tea.Cmd {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if len(m.contexts) > 0 {
+			m.contextChoice = (m.contextChoice + len(m.contexts) - 1) % len(m.contexts)
+		}
+	case tea.MouseButtonWheelDown:
+		if len(m.contexts) > 0 {
+			m.contextChoice = (m.contextChoice + 1) % len(m.contexts)
+		}
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return nil
+		}
+		area := m.contextRect()
+		if !area.contains(msg.X, msg.Y) {
+			m.contextMenu = false
+			return nil
+		}
+		start, end := m.contextWindow()
+		// Border (1) + header lines (2); each context entry occupies 2 rows.
+		row := msg.Y - area.y - 3
+		if row >= 0 {
+			idx := start + row/2
+			if idx >= start && idx < end {
+				m.contextChoice = idx
+				return m.beginSwitch()
+			}
+		}
+	}
+	return nil
+}
+func (m *Model) snapshotSession() *sessionSnapshot {
+	snap := &sessionSnapshot{
+		turns:         append([]turn(nil), m.turns...),
+		lastAnswer:    m.lastAnswer,
+		discovered:    append([]core.ResourceRef(nil), m.discovered...),
+		kind:          m.kind,
+		detailText:    m.detailText,
+		inspectorMode: m.inspectorMode,
+		promptValue:   m.prompt.Value(),
+	}
+	if m.captured != nil {
+		copied := *m.captured
+		snap.captured = &copied
+	}
+	return snap
+}
+func (m *Model) restoreSession() {
+	snap := m.pendingRestore
+	m.pendingRestore = nil
+	if snap == nil {
+		return
+	}
+	m.turns = snap.turns
+	m.lastAnswer = snap.lastAnswer
+	m.discovered = snap.discovered
+	if snap.kind != "" {
+		m.kind = snap.kind
+	}
+	m.prompt.SetValue(snap.promptValue)
+	if snap.captured != nil {
+		m.captured = snap.captured
+		m.inspectorMode = snap.inspectorMode
+		m.setFormattedDetail(snap.detailText)
+	}
+	m.renderConversation(false)
 }
 func (m *Model) clearSessionView() {
 	m.cancel()
@@ -110,6 +207,7 @@ func (m *Model) clearSessionView() {
 }
 func (m *Model) beginSwitch() tea.Cmd {
 	choice := m.contexts[m.contextChoice]
+	m.pendingRestore = m.snapshotSession()
 	m.clearSessionView()
 	m.switching = true
 	m.switchGeneration++
@@ -145,9 +243,11 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	if msg.err != nil || msg.session.Backend == nil || msg.session.Investigator == nil {
 		m.switchCancel()
 		m.switchCancel = nil
+		m.restoreSession()
 		m.activity = "Context switch failed; previous context retained (check configuration and access)"
 		return m.refresh()
 	}
+	m.pendingRestore = nil
 	if m.activeSessionCancel != nil {
 		m.activeSessionCancel()
 	}
@@ -162,26 +262,36 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	return m.refresh()
 }
 func (m *Model) contextMenuView() string {
-	lines := []string{"CONTEXT / NAMESPACE", "Enter opens · Esc cancels"}
-	if m.switching {
-		lines = append(lines, "Opening selection; Esc cancels")
+	area := m.contextRect()
+	innerW := max(10, area.w-4)
+	lines := []string{
+		cyanStyle.Render("CONTEXT / NAMESPACE"),
+		mutedStyle.Render("↑/↓/j/k choose · Enter opens · Esc cancels"),
 	}
-	start := max(0, m.contextChoice-2)
-	end := min(len(m.contexts), start+5)
+	if m.switching {
+		lines = append(lines, limeStyle.Render("Opening selection; Esc cancels"))
+	}
+	start, end := m.contextWindow()
 	for i := start; i < end; i++ {
 		c := m.contexts[i]
 		if c.Namespace == "" {
 			c.Namespace = "all namespaces"
 		}
 		prefix := "  "
+		nameStyle := lipgloss.NewStyle().Foreground(textColor)
+		nsStyle := mutedStyle
 		if i == m.contextChoice {
 			prefix = "> "
+			nameStyle = lipgloss.NewStyle().Foreground(cyan).Background(selectedBG).Bold(true)
+			nsStyle = lipgloss.NewStyle().Foreground(textColor).Background(selectedBG)
 		}
 		current := ""
 		if c.Current {
 			current = " (current)"
 		}
-		lines = append(lines, prefix+oneLine(c.Name, max(10, min(m.width-12, 80)))+current, "  namespace: "+oneLine(c.Namespace, max(10, min(m.width-18, 70))))
+		nameLine := prefix + oneLine(c.Name, max(10, min(m.width-12, 80))) + current
+		nsLine := "  namespace: " + oneLine(c.Namespace, max(10, min(m.width-18, 70)))
+		lines = append(lines, nameStyle.Render(fitLine(nameLine, innerW)), nsStyle.Render(fitLine(nsLine, innerW)))
 	}
 	return strings.Join(lines, "\n")
 }
