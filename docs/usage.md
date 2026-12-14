@@ -145,14 +145,14 @@ the conversation and resource names more room.
 | --- | --- |
 | `Esc` | Focus the resource table |
 | `Tab` / `Shift+Tab` | Cycle question, resources, inspector, and conversation panes |
-| `↑` / `↓` | Select a resource |
+| `↑` / `↓` / `j` / `k` | Select a resource or scroll the focused pane |
 | `Enter` | Inspect the selected resource |
 | `d` | Show resource detail |
 | `l` | Read selected pod logs |
 | `p` | Read the selected pod's previous container logs |
 | `i` | Investigate the selected pod's CrashLoop and capture its evidence |
 | `e` | Choose captured evidence from current or earlier answers |
-| `k` | Cycle resource kinds and AI discoveries |
+| `K` | Cycle resource kinds and AI discoveries |
 | `c` | Cycle containers in the selected pod |
 | `/` | Focus the question input |
 | `Ctrl+K` | Choose context and namespace scope |
@@ -164,8 +164,8 @@ the conversation and resource names more room.
 Letter shortcuts apply outside the question input. For pods with several
 containers, press `c` or click the container control above the log panel.
 The Details panel displays resource fields as YAML; log views show plain text.
-Press `k` to cycle resource kinds, or click the selector in the resource header
-to choose pods, deployments, services, events, nodes, or the latest AI discoveries.
+Press `K` to cycle resource kinds, or click the selector in the resource header
+to choose pods, deployments, services, endpointslices, events, nodes, or the latest AI discoveries.
 Use arrow keys and Enter in the open selector; Esc dismisses it. Clicking a resource opens
 its details; the mouse wheel scrolls the pane under the pointer. Focus a pane
 with `Tab` to scroll with arrow or page keys.

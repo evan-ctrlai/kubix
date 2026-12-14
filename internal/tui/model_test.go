@@ -210,10 +210,10 @@ func TestDetailsYAMLPreservesTypesAndRedaction(t *testing.T) {
 
 func TestPromptLettersRemainTextAndPaneNavigation(t *testing.T) {
 	m, b, _ := testModel(t)
-	for _, key := range []string{"l", "p", "d", "?", "/", "k", "c"} {
+	for _, key := range []string{"l", "p", "d", "?", "/", "k", "K", "c"} {
 		press(m, key)
 	}
-	if m.prompt.Value() != "lpd?/kc" || len(b.logCalls) != 0 || m.help {
+	if m.prompt.Value() != "lpd?/kKc" || len(b.logCalls) != 0 || m.help {
 		t.Fatal("shortcuts consumed question characters")
 	}
 	press(m, "tab")
@@ -242,8 +242,8 @@ func TestEmptyAnswerPreservesKindAndRefresh(t *testing.T) {
 	m, b, a := testModel(t)
 	a.empty = true
 	press(m, "esc")
-	runCommand(t, m, press(m, "k"))
-	runCommand(t, m, press(m, "k"))
+	runCommand(t, m, press(m, "K"))
+	runCommand(t, m, press(m, "K"))
 	if m.kind != "services" {
 		t.Fatal("resource kind did not cycle")
 	}
@@ -531,6 +531,9 @@ func TestSelectedResourceStaysVisibleWhilePaging(t *testing.T) {
 			}
 			m.setResources(resources)
 			for i := 0; i < len(resources); i++ {
+				if m.cursor < m.tableTop || m.cursor >= m.tableTop+m.layout.resourceRows.h {
+					t.Fatalf("cursor %d outside visible window [%d, %d)", m.cursor, m.tableTop, m.tableTop+m.layout.resourceRows.h)
+				}
 				if !strings.Contains(ansi.Strip(m.resourceTable()), m.selected.Name) {
 					t.Fatalf("selected resource %q disappeared at row %d (top %d, visible %d)", m.selected.Name, m.cursor, m.tableTop, m.layout.resourceRows.h)
 				}
@@ -664,5 +667,89 @@ func TestASCIIColorProfileAppliesToMarkdownAndWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(view, "Diagnosis") || !strings.Contains(view, "checkout") {
 		t.Fatal("ASCII rendering lost the investigation content")
+	}
+}
+
+func TestPromptPanelBackgroundDoesNotBleedOutsideBox(t *testing.T) {
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(previous)
+	m, _, _ := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
+	lines := strings.Split(m.View(), "\n")
+	sgr := regexp.MustCompile(`\x1b\[([0-9;]*)m`)
+	for y := m.layout.prompt.y; y < m.layout.prompt.y+m.layout.prompt.h; y++ {
+		line := lines[y]
+		bg := ""
+		col := 0
+		pos := 0
+		for _, match := range sgr.FindAllStringSubmatchIndex(line, -1) {
+			segment := line[pos:match[0]]
+			for _, r := range segment {
+				w := ansi.StringWidth(string(r))
+				if col >= m.layout.prompt.x+m.layout.prompt.w && col < m.layout.left.x+m.layout.left.w+1 {
+					if bg != "8;17;30" {
+						t.Fatalf("prompt background bled at (%d,%d): got bg %q (want workspace 8;17;30)", col, y, bg)
+					}
+				}
+				col += w
+			}
+			params := strings.Split(line[match[2]:match[3]], ";")
+			for i := 0; i < len(params); i++ {
+				switch params[i] {
+				case "", "0", "49":
+					bg = ""
+				case "38", "48":
+					color := params[i]
+					if i+4 < len(params) && params[i+1] == "2" {
+						if color == "48" {
+							bg = strings.Join(params[i+2:i+5], ";")
+						}
+						i += 4
+					} else if i+2 < len(params) && params[i+1] == "5" {
+						if color == "48" {
+							bg = "indexed:" + params[i+2]
+						}
+						i += 2
+					}
+				}
+			}
+			pos = match[1]
+		}
+	}
+}
+
+func TestVimNavigationAndKindCycleDoNotConflict(t *testing.T) {
+	m, b, _ := testModel(t)
+	press(m, "esc")
+	beforeLists := len(b.listCalls)
+	press(m, "j")
+	if m.cursor != 1 || m.kind != "pods" || len(b.listCalls) != beforeLists {
+		t.Fatalf("j did not move down cleanly: cursor=%d kind=%s", m.cursor, m.kind)
+	}
+	press(m, "k")
+	if m.cursor != 0 || m.kind != "pods" || len(b.listCalls) != beforeLists {
+		t.Fatalf("k moved kind instead of moving up: cursor=%d kind=%s", m.cursor, m.kind)
+	}
+	clickRect(t, m, m.layout.kindSelector)
+	press(m, "j")
+	press(m, "j")
+	press(m, "k")
+	if m.kindChoice != 1 {
+		t.Fatalf("kind menu j/k navigation wrong: choice=%d", m.kindChoice)
+	}
+	press(m, "esc")
+	runCommand(t, m, press(m, "K"))
+	if m.kind != "deployments" {
+		t.Fatalf("K did not cycle kind: kind=%s", m.kind)
+	}
+	// Verify k scrolls up in conversation pane rather than cycling resource kinds.
+	m.turns = []turn{{question: "long", answer: strings.Repeat("line\n\n", 40)}}
+	m.renderConversation(true)
+	m.setFocus(conversationPane)
+	beforeY := m.conversation.YOffset
+	press(m, "k")
+	if m.kind != "deployments" || m.conversation.YOffset >= beforeY {
+		t.Fatalf("k in conversation pane failed to scroll up: kind=%s y=%d->%d", m.kind, beforeY, m.conversation.YOffset)
 	}
 }

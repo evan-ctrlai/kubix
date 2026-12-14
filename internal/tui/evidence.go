@@ -124,14 +124,14 @@ func capturedText(investigation *core.Investigation, observation core.Observatio
 	}
 	if citation.JSONPointer != "" {
 		if value, ok := core.JSONPointerValue(observation.Payload, citation.JSONPointer); ok {
-			text += "\n\n▶ CITED FIELD " + redact.Text(citation.JSONPointer, 1000) + "\n" + capturedYAML(value)
+			text += "\n\n▸ CITED FIELD " + redact.Text(citation.JSONPointer, 1000) + "\n" + capturedYAML(value)
 		}
 	} else if citation.LineStart > 0 {
 		lines := strings.Split(strings.TrimSuffix(observation.Payload, "\n"), "\n")
-		text += fmt.Sprintf("\n\n▶ CITED LOG LINES %d–%d\n", citation.LineStart, citation.LineEnd)
+		text += fmt.Sprintf("\n\n▸ CITED LOG LINES %d–%d\n", citation.LineStart, citation.LineEnd)
 		// ResolveCitation validates bounds; retain a guard for malformed captures.
 		for n := max(1, citation.LineStart); n <= min(citation.LineEnd, len(lines)); n++ {
-			text += fmt.Sprintf("▶ %d │ %s\n", n, redact.Text(lines[n-1], 16000))
+			text += fmt.Sprintf("▸ %d │ %s\n", n, redact.Text(lines[n-1], 16000))
 		}
 	} else if payload != "" {
 		preview := strings.Split(payload, "\n")

@@ -362,7 +362,7 @@ func TestCapturedFieldAndLogExcerptMetadata(t *testing.T) {
 		t.Fatal("valid captured line did not resolve")
 	}
 	text := capturedText(inv, o, c)
-	for _, want := range []string{"2026-11-13T12:30:00Z", "sampled", "uid-checkout-abc", "pods/log", "previous=true", "▶ 2 │ permission denied", "Evidence gaps:", "Last 100 lines", "not the full log history"} {
+	for _, want := range []string{"2026-11-13T12:30:00Z", "sampled", "uid-checkout-abc", "pods/log", "previous=true", "▸ 2 │ permission denied", "Evidence gaps:", "Last 100 lines", "not the full log history"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("captured display lacks %q: %s", want, text)
 		}
@@ -377,7 +377,7 @@ func TestCapturedFieldAndLogExcerptMetadata(t *testing.T) {
 	}
 	o, field, _ = inv.ResolveCitation(field.ID)
 	text = capturedText(inv, o, field)
-	if !strings.Contains(text, "▶ CITED FIELD /details/reason\nCrashLoopBackOff") || strings.Contains(text, "hidden") {
+	if !strings.Contains(text, "▸ CITED FIELD /details/reason\nCrashLoopBackOff") || strings.Contains(text, "hidden") {
 		t.Fatalf("wrong captured field excerpt: %s", text)
 	}
 }
