@@ -45,6 +45,26 @@ archives:
 checksum:
   name_template: checksums.txt
 
+release:
+  header: |
+    ![Kubix operator TUI with collapsible AI drawer and captured log citation](https://raw.githubusercontent.com/evan-ctrlai/kubix/{{ .Tag }}/docs/assets/crashloop-demo.png)
+  footer: |
+    ## Quickstart & Checksum Verification
+
+    Download the archive for your platform along with `checksums.txt`, verify the SHA-256 digest, and try the offline demo:
+
+    ```sh
+    # Linux (on macOS use: shasum -a 256 --ignore-missing -c checksums.txt)
+    sha256sum --ignore-missing -c checksums.txt
+    tar -xzf kubix_{{ .Version }}_linux_amd64.tar.gz && ./kubix --demo
+    ```
+
+    Or install directly with Go 1.26+:
+
+    ```sh
+    go install github.com/evan-ctrlai/kubix/cmd/kubix@{{ .Tag }}
+    ```
+
 changelog:
   sort: asc
   filters:
