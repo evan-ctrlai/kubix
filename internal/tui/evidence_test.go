@@ -328,6 +328,7 @@ func TestEvidencePickerKeyboardAndPromptTyping(t *testing.T) {
 	m, b, _ := testModel(t)
 	publishCapture(m, testCapture("older", "old log"), "Old finding [E1].")
 	publishCapture(m, testCapture("newer", "new log"), "New finding [E1].")
+	press(m, "/")
 	press(m, "e")
 	press(m, "i")
 	if m.prompt.Value() != "ei" || m.evidenceMenu {

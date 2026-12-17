@@ -15,7 +15,7 @@ not be learned.
 
 *Actual Go/Bubble Tea view rendered by the offline snapshot test. Synthetic
 resources and scripted responses; not a production incident or live-model result.
-The right pane shows the exact captured log line behind a citation.*
+The bottom-left inspector shows the exact captured log line behind a citation, beside the collapsible right-side AI drawer.*
 
 ## What makes it useful
 
@@ -72,7 +72,7 @@ go build -o bin/kubix.exe ./cmd/kubix
 Use a terminal at least 65 × 22; 140 × 44 makes the evidence easier to read.
 In the synthetic demo:
 
-1. Press `Esc`, select the checkout Pod, then `i` to capture an investigation.
+1. Select the checkout Pod and press `i` to open the AI drawer and capture an investigation (or press `a` anytime to toggle the right-side AI drawer).
 2. Open an underlined evidence citation, or press `e` to choose one by keyboard.
 3. Compare the captured source with `d` (details), `l` (current logs) or `p`
    (previous logs). Press `Ctrl+Q` to exit.

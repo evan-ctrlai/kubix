@@ -8,7 +8,7 @@ Build and run `kubix --demo` as shown in the root README. Use a 140-column,
 | Time | Action | Point to explain |
 | --- | --- | --- |
 | 0:00–0:20 | Show the synthetic-demo banner and resource browser | This is a demonstration fixture, not a production incident. |
-| 0:20–0:50 | `Esc`, select checkout Pod, `i` | A bounded collection captures sources before an explanation is shown. |
+| 0:20–0:50 | Select checkout Pod, press `i` | Opens the AI drawer and captures bounded sources before explaining. |
 | 0:50–1:20 | Click a log citation, or `e`, arrows, `Enter` | Inspect the exact captured line, source query, UID and timestamp. |
 | 1:20–1:45 | `d`, `l`, `p`; then reopen the captured citation | Captured evidence and a new resource read are different views. |
 | 1:45–2:00 | Show the gaps and limits; `Ctrl+Q` | No remediation runs. Source provenance is not proof that a diagnosis is correct. |
@@ -26,7 +26,7 @@ This PNG renders the real `Model.View()` output of
 collector and agent, opens a rendered evidence citation and verifies the
 captured failure line. It is a deterministic/headless terminal-view snapshot,
 not a screenshot of a desktop terminal or a recording of a live incident.
-Generated on December 14, 2026. Capture timestamps may change when regenerated.
+Generated on December 17, 2026. Capture timestamps may change when regenerated.
 
 The raw terminal view is retained in [crashloop-demo.ansi](assets/crashloop-demo.ansi).
 No frames or diagnostic text have been fabricated or composited into the UI.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -36,61 +37,63 @@ type turn struct {
 
 // Model owns all UI state. Background commands communicate only through messages.
 type Model struct {
-	rootCtx                                                                   context.Context
-	contexts                                                                  []ContextChoice
-	openSession                                                               SessionOpener
-	openNamespace                                                             NamespaceSessionOpener
-	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch             bool
-	contextChoice                                                             int
-	namespaceInput                                                            textinput.Model
-	namespaceChoices                                                          []string
-	namespaceChoice                                                           int
-	namespaceLoading, namespaceLimited                                        bool
-	namespaceNotice                                                           string
-	namespaceGeneration                                                       uint64
-	namespaceCancel                                                           context.CancelFunc
-	switchGeneration                                                          uint64
-	switchCancel                                                              context.CancelFunc
-	activeSessionCancel                                                       context.CancelFunc
-	pendingRestore                                                            *sessionSnapshot
-	pageCursor, nextCursor                                                    string
-	pageHistory                                                               []string
-	listLoading                                                               bool
-	ctx                                                                       context.Context
-	cancel                                                                    context.CancelFunc
-	backend                                                                   core.Backend
-	investigator                                                              core.Investigator
-	demo                                                                      bool
-	width, height                                                             int
-	layout                                                                    workspaceLayout
-	kindMenu                                                                  bool
-	kindChoice                                                                int
-	leftWidth, rightWidth, bodyHeight, resourceHeight, inspectorHeight, bodyY int
-	focus                                                                     pane
-	help, quitting                                                            bool
-	prompt                                                                    textinput.Model
-	table                                                                     table.Model
-	conversation, inspector                                                   viewport.Model
-	markdown                                                                  *glamour.TermRenderer
-	turns                                                                     []turn
-	activity, detailText, listNotice                                          string
-	resources                                                                 []core.Resource
-	cursor, tableTop                                                          int
-	selected                                                                  *core.ResourceRef
-	kind                                                                      string
-	discovered                                                                []core.ResourceRef
-	containers                                                                []string
-	container, inspectorMode                                                  string
-	containerChosen                                                           bool
-	asking                                                                    bool
-	askGeneration, listGeneration, detailGeneration                           uint64
-	listCancel, detailCancel                                                  context.CancelFunc
-	lastAnswer                                                                *core.Answer
-	citationAnchors                                                           []citationAnchor
-	captured                                                                  *capturedEvidence
-	evidenceMenu                                                              bool
-	evidenceChoice, evidenceTop                                               int
-	evidenceItems                                                             []evidenceItem
+	rootCtx                                                                    context.Context
+	contexts                                                                   []ContextChoice
+	openSession                                                                SessionOpener
+	openNamespace                                                              NamespaceSessionOpener
+	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch              bool
+	contextChoice                                                              int
+	namespaceInput                                                             textinput.Model
+	namespaceChoices                                                           []string
+	namespaceChoice                                                            int
+	namespaceLoading, namespaceLimited                                         bool
+	namespaceNotice                                                            string
+	namespaceGeneration                                                        uint64
+	namespaceCancel                                                            context.CancelFunc
+	switchGeneration                                                           uint64
+	switchCancel                                                               context.CancelFunc
+	activeSessionCancel                                                        context.CancelFunc
+	pendingRestore                                                             *sessionSnapshot
+	pageCursor, nextCursor                                                     string
+	pageHistory                                                                []string
+	listLoading                                                                bool
+	ctx                                                                        context.Context
+	cancel                                                                     context.CancelFunc
+	backend                                                                    core.Backend
+	investigator                                                               core.Investigator
+	demo                                                                       bool
+	width, height                                                              int
+	layout                                                                     workspaceLayout
+	columns                                                                    []tableColumnSpec
+	drawerOpen                                                                 bool
+	kindMenu                                                                   bool
+	kindChoice                                                                 int
+	mainWidth, drawerWidth, bodyHeight, resourceHeight, inspectorHeight, bodyY int
+	focus                                                                      pane
+	help, quitting                                                             bool
+	prompt                                                                     textinput.Model
+	table                                                                      table.Model
+	conversation, inspector                                                    viewport.Model
+	markdown                                                                   *glamour.TermRenderer
+	turns                                                                      []turn
+	activity, detailText, listNotice                                           string
+	resources                                                                  []core.Resource
+	cursor, tableTop                                                           int
+	selected                                                                   *core.ResourceRef
+	kind                                                                       string
+	discovered                                                                 []core.ResourceRef
+	containers                                                                 []string
+	container, inspectorMode                                                   string
+	containerChosen                                                            bool
+	asking                                                                     bool
+	askGeneration, listGeneration, detailGeneration                            uint64
+	listCancel, detailCancel                                                   context.CancelFunc
+	lastAnswer                                                                 *core.Answer
+	citationAnchors                                                            []citationAnchor
+	captured                                                                   *capturedEvidence
+	evidenceMenu                                                               bool
+	evidenceChoice, evidenceTop                                                int
+	evidenceItems                                                              []evidenceItem
 }
 
 // New creates the workspace. The caller may run it using tea.NewProgram with
@@ -106,7 +109,6 @@ func New(ctx context.Context, backend core.Backend, investigator core.Investigat
 	prompt.PromptStyle = lipgloss.NewStyle().Foreground(cyan).Bold(true)
 	prompt.TextStyle = lipgloss.NewStyle().Foreground(textColor)
 	prompt.PlaceholderStyle = lipgloss.NewStyle().Foreground(muted)
-	prompt.Focus()
 	t := table.New(table.WithFocused(true))
 	t.SetStyles(table.Styles{
 		Header: lipgloss.NewStyle().Foreground(muted).Background(headerBG).Bold(true).Padding(0, 1),
@@ -118,7 +120,8 @@ func New(ctx context.Context, backend core.Backend, investigator core.Investigat
 	m := &Model{
 		rootCtx: rootCtx, ctx: ctx, cancel: cancel, backend: backend, investigator: investigator, demo: demo,
 		prompt: prompt, namespaceInput: newNamespaceInput(), table: t, kind: "pods", cursor: -1, inspectorMode: "details",
-		activity: "Ready to explore", listNotice: "Loading pods…",
+		focus:    resourcesPane,
+		activity: "Ready · a AI drawer · i investigate", listNotice: "Loading pods…",
 		detailText:   "Select a resource and press Enter to inspect it.",
 		conversation: viewport.New(40, 20), inspector: viewport.New(60, 15),
 	}
@@ -241,6 +244,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		if !m.drawerOpen {
+			m.drawerOpen = true
+			m.resize(m.width, m.height)
+		}
 		m.renderConversation(true)
 		return m, nil
 	case tea.MouseMsg:
@@ -296,9 +303,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch key {
 		case "tab":
-			return m, m.setFocus((m.focus + 1) % 4)
+			return m, m.cycleFocus(1)
 		case "shift+tab":
-			return m, m.setFocus((m.focus + 3) % 4)
+			return m, m.cycleFocus(-1)
 		case "esc":
 			return m, m.setFocus(resourcesPane)
 		case "ctrl+r":
@@ -313,8 +320,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch key {
+		case "a":
+			return m, m.toggleDrawer()
 		case "/":
-			return m, m.setFocus(promptPane)
+			return m, m.openDrawer(promptPane)
 		case "?":
 			m.help = true
 			return m, nil
@@ -374,12 +383,52 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) setFocus(focus pane) tea.Cmd {
+	if !m.drawerOpen && (focus == promptPane || focus == conversationPane) {
+		focus = resourcesPane
+	}
 	m.focus = focus
 	if focus == promptPane {
 		return m.prompt.Focus()
 	}
 	m.prompt.Blur()
 	return nil
+}
+
+func (m *Model) cycleFocus(delta int) tea.Cmd {
+	order := []pane{resourcesPane, inspectorPane}
+	if m.drawerOpen {
+		order = []pane{resourcesPane, inspectorPane, conversationPane, promptPane}
+	}
+	index := 0
+	for i, p := range order {
+		if p == m.focus {
+			index = i
+			break
+		}
+	}
+	next := order[(index+delta+len(order))%len(order)]
+	return m.setFocus(next)
+}
+
+func (m *Model) openDrawer(focus pane) tea.Cmd {
+	if !m.drawerOpen {
+		m.drawerOpen = true
+		m.resize(m.width, m.height)
+	}
+	return m.setFocus(focus)
+}
+
+func (m *Model) toggleDrawer() tea.Cmd {
+	if m.drawerOpen {
+		m.drawerOpen = false
+		if m.focus == promptPane || m.focus == conversationPane {
+			m.focus = resourcesPane
+			m.prompt.Blur()
+		}
+		m.resize(m.width, m.height)
+		return nil
+	}
+	return m.openDrawer(promptPane)
 }
 
 func (m *Model) ask() tea.Cmd {
@@ -401,6 +450,10 @@ func (m *Model) startQuestion(question string, crashLoop bool) tea.Cmd {
 	if m.asking {
 		m.activity = "An investigation is running; your next question is kept below."
 		return nil
+	}
+	if !m.drawerOpen {
+		m.drawerOpen = true
+		m.resize(m.width, m.height)
 	}
 	m.asking = true
 	m.askGeneration++
@@ -593,14 +646,10 @@ func (m *Model) syncTable() {
 		m.tableTop = m.cursor - count + 1
 	}
 	m.tableTop = max(0, min(m.tableTop, max(0, len(m.resources)-count)))
+	now := time.Now().UTC()
 	rows := []table.Row{}
 	for i := m.tableTop; i < min(len(m.resources), m.tableTop+count); i++ {
-		r := m.resources[i]
-		namespace := r.Ref.Namespace
-		if namespace == "" {
-			namespace = "—"
-		}
-		rows = append(rows, table.Row{oneLine(r.Ref.Kind, 80), oneLine(namespace, 80), oneLine(r.Ref.Name, 253), oneLine(r.Status, 100)})
+		rows = append(rows, table.Row(resourceRowCells(m.resources[i], m.columns, now)))
 	}
 	m.table.SetRows(rows)
 	if len(rows) > 0 {

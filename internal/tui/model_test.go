@@ -149,6 +149,13 @@ func TestQuestionDiscoveryDetailsAndContainerLogs(t *testing.T) {
 	if len(m.resources) != 2 {
 		t.Fatal("initial pods missing")
 	}
+	if m.drawerOpen || m.focus != resourcesPane {
+		t.Fatalf("expected full-width resources focus by default: drawer=%v focus=%v", m.drawerOpen, m.focus)
+	}
+	press(m, "/")
+	if !m.drawerOpen || m.focus != promptPane {
+		t.Fatal("/ did not open AI drawer and focus prompt")
+	}
 	m.prompt.SetValue("Find unhealthy checkout pods")
 	runCommand(t, m, press(m, "enter"))
 	if m.lastAnswer == nil || len(m.resources) != 1 || m.kind != "discovered" {
@@ -210,10 +217,24 @@ func TestDetailsYAMLPreservesTypesAndRedaction(t *testing.T) {
 
 func TestPromptLettersRemainTextAndPaneNavigation(t *testing.T) {
 	m, b, _ := testModel(t)
-	for _, key := range []string{"l", "p", "d", "?", "/", "k", "K", "c"} {
+	// Full-width default: Tab cycles only between resources and inspector.
+	if m.focus != resourcesPane || m.drawerOpen {
+		t.Fatal("expected resources focus with collapsed drawer on startup")
+	}
+	press(m, "tab")
+	if m.focus != inspectorPane {
+		t.Fatal("Tab should focus inspector when drawer is closed")
+	}
+	press(m, "tab")
+	if m.focus != resourcesPane {
+		t.Fatal("Tab should wrap back to resources when drawer is closed")
+	}
+	// Opening AI drawer with / focuses prompt and keeps shortcut letters as text.
+	press(m, "/")
+	for _, key := range []string{"l", "p", "d", "?", "/", "k", "K", "c", "a"} {
 		press(m, key)
 	}
-	if m.prompt.Value() != "lpd?/kKc" || len(b.logCalls) != 0 || m.help {
+	if m.prompt.Value() != "lpd?/kKca" || len(b.logCalls) != 0 || m.help || !m.drawerOpen {
 		t.Fatal("shortcuts consumed question characters")
 	}
 	press(m, "tab")
@@ -228,6 +249,11 @@ func TestPromptLettersRemainTextAndPaneNavigation(t *testing.T) {
 	if m.focus != conversationPane {
 		t.Fatal("Tab should focus conversation")
 	}
+	press(m, "tab")
+	if m.focus != promptPane {
+		t.Fatal("Tab should focus prompt")
+	}
+	press(m, "esc")
 	press(m, "?")
 	if !m.help {
 		t.Fatal("help did not open")
@@ -235,6 +261,11 @@ func TestPromptLettersRemainTextAndPaneNavigation(t *testing.T) {
 	press(m, "esc")
 	if m.help {
 		t.Fatal("help did not close")
+	}
+	// Closing AI drawer with 'a' restores full-width mode.
+	press(m, "a")
+	if m.drawerOpen || m.focus != resourcesPane {
+		t.Fatal("a did not collapse AI drawer")
 	}
 }
 
@@ -464,6 +495,7 @@ func TestPromptIsBorderedAndClickFocusKeepsShortcutsAsText(t *testing.T) {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			m, b, _ := testModel(t)
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			press(m, "a")
 			box := strings.Split(screenRect(t, m.View(), m.layout.prompt), "\n")
 			if len(box) != 3 || !strings.HasPrefix(box[0], "╭") || !strings.HasSuffix(box[0], "╮") ||
 				!strings.HasPrefix(box[2], "╰") || !strings.HasSuffix(box[2], "╯") || !strings.Contains(box[1], "›") {
@@ -544,31 +576,45 @@ func TestSelectedResourceStaysVisibleWhilePaging(t *testing.T) {
 }
 
 func TestLayoutDimensionsAndFooter(t *testing.T) {
-	m, _, _ := testModel(t)
-	for _, size := range [][2]int{{80, 24}, {109, 32}, {110, 31}, {110, 32}, {120, 36}, {140, 44}, {65, 22}, {65, 18}} {
-		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-			view := m.View()
-			if lipgloss.Width(view) != size[0] || lipgloss.Height(view) != size[1] {
-				t.Fatalf("view measured %dx%d", lipgloss.Width(view), lipgloss.Height(view))
-			}
-			plain := ansi.Strip(view)
-			if size[1] >= 22 {
-				for _, label := range []string{"ASK YOUR CLUSTER", "INSPECT", "READ ONLY", "DEMO", "Ctrl+Q Quit"} {
-					if !strings.Contains(plain, label) {
-						t.Fatalf("missing %q at %v", label, size)
+	for _, drawer := range []bool{false, true} {
+		for _, size := range [][2]int{{80, 24}, {109, 32}, {110, 31}, {110, 32}, {120, 36}, {140, 44}, {65, 22}, {65, 18}} {
+			t.Run(fmt.Sprintf("drawer=%v/%dx%d", drawer, size[0], size[1]), func(t *testing.T) {
+				m, _, _ := testModel(t)
+				m.drawerOpen = drawer
+				m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+				view := m.View()
+				if lipgloss.Width(view) != size[0] || lipgloss.Height(view) != size[1] {
+					t.Fatalf("view measured %dx%d", lipgloss.Width(view), lipgloss.Height(view))
+				}
+				plain := ansi.Strip(view)
+				if size[1] >= 22 {
+					wantLabels := []string{"RESOURCES", "INSPECT", "READ ONLY", "DEMO", "Ctrl+Q Quit"}
+					if drawer {
+						wantLabels = append(wantLabels, "AI · DIAGNOSE")
 					}
+					for _, label := range wantLabels {
+						if !strings.Contains(plain, label) {
+							t.Fatalf("missing %q at %v (drawer=%v)", label, size, drawer)
+						}
+					}
+					if !drawer && strings.Contains(plain, "AI · DIAGNOSE") {
+						t.Fatalf("AI drawer leaked when closed at %v", size)
+					}
+					if m.layout.roomy != (size[0] >= 110 && size[1] >= 32) {
+						t.Fatalf("unexpected compact/roomy layout at %v", size)
+					}
+					areas := []rect{m.layout.resourceRows, m.layout.kindSelector, m.layout.buttons[0], m.layout.buttons[1], m.layout.buttons[2]}
+					if drawer {
+						areas = append(areas, m.layout.drawer, m.layout.prompt)
+					}
+					for _, area := range areas {
+						screenRect(t, view, area)
+					}
+				} else if !strings.Contains(plain, "Resize") {
+					t.Fatal("small terminal guidance missing")
 				}
-				if m.layout.roomy != (size[0] >= 110 && size[1] >= 32) {
-					t.Fatalf("unexpected compact/roomy layout at %v", size)
-				}
-				for _, area := range []rect{m.layout.prompt, m.layout.resourceRows, m.layout.kindSelector, m.layout.buttons[0], m.layout.buttons[1], m.layout.buttons[2]} {
-					screenRect(t, view, area)
-				}
-			} else if !strings.Contains(plain, "Resize") {
-				t.Fatal("small terminal guidance missing")
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -585,6 +631,7 @@ func TestDemoSnapshot(t *testing.T) {
 	defer m.Close()
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
 	runCommand(t, m, m.refresh())
+	press(m, "/")
 	m.prompt.SetValue("Why is checkout restarting?")
 	runCommand(t, m, press(m, "enter"))
 	press(m, "esc")
@@ -651,6 +698,7 @@ func TestASCIIColorProfileAppliesToMarkdownAndWorkspace(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.Ascii)
 	defer lipgloss.SetColorProfile(previous)
 	m, _, _ := testModel(t)
+	m.drawerOpen = true
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
 	m.turns = []turn{{question: "Explain the error", answer: "## Diagnosis\n\nThe `checkout` pod is in **CrashLoopBackOff**."}}
 	m.renderConversation(true)
@@ -676,6 +724,7 @@ func TestPromptPanelBackgroundDoesNotBleedOutsideBox(t *testing.T) {
 	defer lipgloss.SetColorProfile(previous)
 	m, _, _ := testModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
+	press(m, "a")
 	lines := strings.Split(m.View(), "\n")
 	sgr := regexp.MustCompile(`\x1b\[([0-9;]*)m`)
 	for y := m.layout.prompt.y; y < m.layout.prompt.y+m.layout.prompt.h; y++ {
@@ -687,7 +736,7 @@ func TestPromptPanelBackgroundDoesNotBleedOutsideBox(t *testing.T) {
 			segment := line[pos:match[0]]
 			for _, r := range segment {
 				w := ansi.StringWidth(string(r))
-				if col >= m.layout.prompt.x+m.layout.prompt.w && col < m.layout.left.x+m.layout.left.w+1 {
+				if col >= m.layout.prompt.x+m.layout.prompt.w && col < m.layout.drawer.x+m.layout.drawer.w {
 					if bg != "8;17;30" {
 						t.Fatalf("prompt background bled at (%d,%d): got bg %q (want workspace 8;17;30)", col, y, bg)
 					}
@@ -744,6 +793,7 @@ func TestVimNavigationAndKindCycleDoNotConflict(t *testing.T) {
 		t.Fatalf("K did not cycle kind: kind=%s", m.kind)
 	}
 	// Verify k scrolls up in conversation pane rather than cycling resource kinds.
+	press(m, "a")
 	m.turns = []turn{{question: "long", answer: strings.Repeat("line\n\n", 40)}}
 	m.renderConversation(true)
 	m.setFocus(conversationPane)
@@ -751,5 +801,42 @@ func TestVimNavigationAndKindCycleDoNotConflict(t *testing.T) {
 	press(m, "k")
 	if m.kind != "deployments" || m.conversation.YOffset >= beforeY {
 		t.Fatalf("k in conversation pane failed to scroll up: kind=%s y=%d->%d", m.kind, beforeY, m.conversation.YOffset)
+	}
+}
+
+func TestFullWidthOperatorColumnsAndScopedDrawer(t *testing.T) {
+	m, _, _ := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
+	created := time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339)
+	m.setResources([]core.Resource{
+		{
+			Ref:    core.ResourceRef{Kind: "pods", Namespace: "kubix-test-alpha", Name: "checkout-api-7cd5b9766-5xv69", UID: "u1"},
+			Status: "CrashLoopBackOff",
+			Details: map[string]any{
+				"created_at": created,
+				"containers": []any{
+					map[string]any{"name": "api", "kind": "regular", "ready": true, "restart_count": 0},
+					map[string]any{"name": "sidecar", "kind": "regular", "ready": false, "restart_count": 7},
+				},
+			},
+		},
+	})
+	fullTable := ansi.Strip(m.resourceTable())
+	for _, want := range []string{"READY", "RESTARTS", "AGE", "kubix-test-alpha", "checkout-api-7cd5b9766-5xv69", "1/2", "7", "15m"} {
+		if !strings.Contains(fullTable, want) {
+			t.Fatalf("full-width table missing %q:\n%s", want, fullTable)
+		}
+	}
+	if m.drawerOpen || m.layout.resources.w != 138 {
+		t.Fatalf("expected full-width main pane (138), got w=%d drawer=%v", m.layout.resources.w, m.drawerOpen)
+	}
+	// Opening drawer shows selected workload scope on the right side.
+	press(m, "a")
+	if !m.drawerOpen || m.layout.drawer.x <= m.layout.resources.x {
+		t.Fatalf("drawer did not open on the right: resources=%+v drawer=%+v", m.layout.resources, m.layout.drawer)
+	}
+	drawerView := ansi.Strip(m.conversationPanel())
+	if !strings.Contains(drawerView, "Scope: pods/checkout-api-7cd5b9766-5xv69") {
+		t.Fatalf("drawer missing selected workload scope:\n%s", drawerView)
 	}
 }

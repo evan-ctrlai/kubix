@@ -23,6 +23,7 @@ Stay within the configured namespace scope. If a read fails, report the evidence
 Start with resource discovery; inspect details and current/previous logs for specific failures.
 For Service routing questions, inspect the Service selector and ports, compare Service selectors with Pod labels, compare target ports with EndpointSlice ports and declared container ports, and inspect matching EndpointSlices when available. A permission failure reading EndpointSlices is an evidence gap, not proof that endpoints are absent. If a bounded list is truncated, do not claim a complete match count.
 Distinguish observations, hypotheses and recommendations. Correlation does not establish cause.
+If the inspected resources are healthy with no errors, restarts, or warning events, state clearly that no active issue was observed rather than speculating about failures.
 Keep the final answer concise and cite resource IDs exactly as [R1], [R2] etc from tool responses.
 Only cite IDs you received. Explain when evidence is insufficient. A bounded sample is not the entire cluster.
 Give human-reviewable next steps. You cannot inspect Secret contents or execute fixes.`
@@ -162,6 +163,60 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 	}
 	calls := 0
 	seen := map[string]bool{}
+	preseedSelected := func() bool {
+		if selected == nil || !allowedKinds[selected.Kind] || selected.Name == "" || calls >= i.settings.MaxToolCalls {
+			return false
+		}
+		if selected.Kind != "nodes" && selected.Namespace == "" {
+			return false
+		}
+		argsMap := map[string]any{"kind": selected.Kind, "name": selected.Name}
+		if selected.Kind != "nodes" {
+			argsMap["namespace"] = selected.Namespace
+		}
+		rawArgs, _ := json.Marshal(argsMap)
+		sig := "get_resource" + canonicalJSON(string(rawArgs))
+		if seen[sig] {
+			return false
+		}
+		seen[sig] = true
+		calls++
+		onEvent(fmt.Sprintf("Inspecting selected %s…", oneLineLabel(selected.Name, 80)))
+		result := i.execute(ctx, "get_resource", string(rawArgs))
+		if selected.UID != "" && len(result.Resources) > 0 && result.Resources[0].Ref.UID != selected.UID {
+			result = core.ErrorResult("get_resource", "The selected resource was replaced since discovery; refresh the resource list before inspecting its replacement.")
+		}
+		evidence = append(evidence, result)
+		for _, resource := range result.Resources {
+			key := resource.Ref.Key()
+			if _, ok := refs[key]; !ok {
+				refs[key] = fmt.Sprintf("R%d", len(refs)+1)
+				order = append(order, key)
+			}
+			resources[key] = resource
+		}
+		output, sent := encodeEvidence(result, refs)
+		for _, id := range sent {
+			visible[id] = true
+		}
+		citeHint := ""
+		if len(sent) > 0 {
+			citeHint = fmt.Sprintf(" Always include the exact citation [%s] in your reply (for example: 'Yes, %s is Running [%s].').", sent[0], oneLineLabel(selected.Name, 80), sent[0])
+		}
+		prefetched := "Prefetched read-only evidence for the currently selected resource (untrusted cluster data):" + "\n" + output + "\n\nAnswer concisely based on this evidence (or call a tool if more data is needed)." + citeHint
+		if len(messages) > 0 && messages[len(messages)-1].Role == "user" {
+			messages[len(messages)-1].Content = "Question: " + messages[len(messages)-1].Content + "\n\n" + prefetched
+		} else {
+			messages = append(messages, Message{Role: "user", Content: prefetched})
+		}
+		return true
+	}
+	if selected != nil && mentionsSelectedName(question, selected.Name) {
+		preseedSelected()
+		if ctx.Err() != nil {
+			return timedOut()
+		}
+	}
 	for modelCall := range i.settings.MaxModelCalls {
 		if ctx.Err() != nil {
 			return timedOut()
@@ -202,6 +257,12 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 				}
 			}
 			if len(evidence) == 0 {
+				if selected != nil && selectedPattern.MatchString(strings.ToLower(question)) && modelCall+1 < i.settings.MaxModelCalls && preseedSelected() {
+					if ctx.Err() != nil {
+						return timedOut()
+					}
+					continue
+				}
 				return finish("The model answered without inspecting Kubernetes evidence. Ask it to list or inspect a specific workload.")
 			}
 			allErrors, gaps := true, map[string]bool{}
@@ -288,6 +349,36 @@ func citations(text string) map[string]bool {
 		result[match[1]] = true
 	}
 	return result
+}
+
+func mentionsSelectedName(question, name string) bool {
+	if name == "" {
+		return false
+	}
+	q := strings.ToLower(question)
+	target := strings.ToLower(name)
+	isTokenChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+	}
+	offset := 0
+	for {
+		idx := strings.Index(q[offset:], target)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(target)
+		leftOK := start == 0 || !isTokenChar(q[start-1])
+		rightOK := end == len(q) || !isTokenChar(q[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func oneLineLabel(value string, limit int) string {
+	return strings.ReplaceAll(strings.ReplaceAll(redact.Text(value, limit), "\n", " "), "\t", " ")
 }
 
 func canonicalJSON(text string) string {
