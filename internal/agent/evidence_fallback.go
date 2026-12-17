@@ -18,7 +18,11 @@ func collectedEvidenceSummary(resources map[string]core.Resource, order []string
 	lines := []string{"The model did not cite its retrieved resources. Its answer was discarded.", "", "**Collected observations (not a model diagnosis)**"}
 	for _, key := range order {
 		r := resources[key]
-		lines = append(lines, fmt.Sprintf("- Captured %s: %s. [%s]", r.Ref.DisplayName(), r.Status, refs[key]))
+		detail := r.Status
+		if r.Summary != "" {
+			detail += " (" + r.Summary + ")"
+		}
+		lines = append(lines, fmt.Sprintf("- Captured %s: %s. [%s]", r.Ref.DisplayName(), detail, refs[key]))
 		if len(lines) >= 23 {
 			lines = append(lines, "- Additional retrieved resources remain available in the resource table.")
 			break

@@ -187,3 +187,38 @@ func TestBenignCacheNarrativeStillRequestsModelSummary(t *testing.T) {
 		t.Fatalf("benign cache/current wording suppressed model: %d calls", m.calls)
 	}
 }
+
+func TestHealthyPodWithoutWarningsOrErrorsSkipsSpeculativeDiagnosis(t *testing.T) {
+	b := captureFixture()
+	b.inv.Observations = nil
+	b.inv.Citations = nil
+	ref := b.inv.Target
+	r := core.Resource{Ref: ref, Status: "Running", Details: map[string]any{
+		"containers": []any{map[string]any{"name": "web", "ready": true, "restart_count": 0}},
+	}}
+	raw, _ := json.Marshal(r)
+	b.inv.AddObservation(core.Observation{Ref: ref, Source: "kubernetes/pods", Format: "json", State: "captured", Payload: string(raw)})
+	eventsRaw, _ := json.Marshal(map[string]any{
+		"events": []core.Resource{{Ref: core.ResourceRef{Kind: "events", Namespace: ref.Namespace, Name: "ev1"}, Status: "Normal", Summary: "Started: Started container web"}},
+	})
+	b.inv.AddObservation(core.Observation{Ref: ref, Source: "kubernetes/events", Format: "json", State: "sampled", Payload: string(eventsRaw)})
+	// Include a realistic Pod identity verification observation (same Source, non-Resource JSON).
+	b.inv.AddObservation(core.Observation{Ref: ref, Title: "Pod identity verification", Source: "kubernetes/pods", Format: "json", State: "captured", Payload: `{"expected_uid":"uid-checkout","observed_uid":"uid-checkout"}`})
+
+	m := &neverSummary{}
+	ans := NewWithModel(b, config.DefaultModelSettings(), false, m).InvestigateCrashLoop(context.Background(), ref, "", nil)
+	if m.calls != 0 || strings.Contains(ans.Text, "Possible explanations") || !strings.Contains(ans.Text, "No active failure") {
+		t.Fatalf("healthy pod invoked speculative diagnosis: calls=%d text=%s", m.calls, ans.Text)
+	}
+
+	// Adding a Warning event re-enables model summarization.
+	warnRaw, _ := json.Marshal(map[string]any{
+		"events": []core.Resource{{Ref: core.ResourceRef{Kind: "events", Namespace: ref.Namespace, Name: "ev2"}, Status: "Warning", Summary: "Unhealthy: Readiness probe failed"}},
+	})
+	b.inv.Observations[1].Payload = string(warnRaw)
+	m2 := &neverSummary{}
+	NewWithModel(b, config.DefaultModelSettings(), false, m2).InvestigateCrashLoop(context.Background(), ref, "", nil)
+	if m2.calls != 1 {
+		t.Fatalf("warning event on running pod suppressed model: calls=%d", m2.calls)
+	}
+}

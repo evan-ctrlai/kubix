@@ -106,5 +106,8 @@ func conservativeCaptureReason(inv *core.Investigation) string {
 	if healthy && missingPrevious {
 		return "The captured containers are Ready with zero restarts, but previous logs are unavailable. Earlier failure or recovery cannot be established from this capture; showing observations without a model diagnosis."
 	}
+	if isHealthyCapture(inv) {
+		return "No active failure was observed: the captured pod is Running and Ready with zero restarts and no warning events or failure logs. Showing captured observations without speculative explanations."
+	}
 	return ""
 }

@@ -85,6 +85,31 @@ func TestHealthyPodFallbackReportsUnavailablePreviousLogsWithoutGuessingCause(t 
 	}
 }
 
+func TestHealthyPodDeterministicSummaryReportsNoActiveFailureWithoutParanoia(t *testing.T) {
+	ref := core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "orders-web", UID: "uid-orders-web"}
+	inv := core.NewInvestigation("test", "demo", ref)
+	status, _ := json.Marshal(core.Resource{
+		Ref:    ref,
+		Status: "Running",
+		Details: map[string]any{
+			"containers": []any{map[string]any{"name": "web", "ready": true, "restart_count": 0}},
+		},
+	})
+	inv.AddObservation(core.Observation{Title: "Pod snapshot", Source: "kubernetes/pods", Ref: ref, State: "captured", Format: "json", Payload: string(status)})
+	eventsPayload, _ := json.Marshal(map[string]any{
+		"events": []core.Resource{{Ref: core.ResourceRef{Kind: "events", Namespace: "demo", Name: "ev1"}, Status: "Normal", Summary: "Started: Started container web"}},
+	})
+	inv.AddObservation(core.Observation{Title: "Pod events", Source: "kubernetes/events", Ref: ref, State: "sampled", Format: "json", Payload: string(eventsPayload)})
+	addFocusedCitations(inv)
+	answer := deterministicInvestigation(inv)
+	if !strings.Contains(answer, "**Pod investigation · orders-web**") || !strings.Contains(answer, "No active failure") {
+		t.Fatalf("healthy fallback did not report clean state: %s", answer)
+	}
+	if strings.Contains(answer, "CrashLoop investigation") || strings.Contains(answer, "Compare the cited termination state") {
+		t.Fatalf("healthy fallback retained CrashLoop paranoia: %s", answer)
+	}
+}
+
 func TestCrashLoopSelectedIdentityContainerAndScope(t *testing.T) {
 	b := captureFixture()
 	i := New(b, config.DefaultModelSettings(), false)
