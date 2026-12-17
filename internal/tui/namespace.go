@@ -169,6 +169,7 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 			m.switchCancel = nil
 			m.switching = false
 			m.pendingNamespaceSwitch = false
+			m.restoreSession()
 			m.activity = "Namespace switch cancelled; previous scope retained"
 			return m.refresh()
 		}
@@ -214,6 +215,7 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *Model) beginNamespaceSwitch(namespace string, allNamespaces bool) tea.Cmd {
 	contextName := m.backend.ContextName()
+	m.pendingRestore = m.snapshotSession()
 	m.clearSessionView()
 	m.namespaceMenu = true
 	m.namespaceInput.Blur()

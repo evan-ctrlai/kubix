@@ -60,7 +60,6 @@ func (m *Model) resize(width, height int) {
 	nameWidth := max(1, tableWidth-kindWidth-namespaceWidth-statusWidth-8)
 	m.table.SetColumns([]table.Column{{Title: "KIND", Width: kindWidth}, {Title: "NAMESPACE", Width: namespaceWidth}, {Title: "NAME", Width: nameWidth}, {Title: "STATUS", Width: statusWidth}})
 	m.table.SetHeight(rowCount + 1) // Bubble table includes its one-row header.
-	m.syncTable()
 
 	buttonY := l.inspector.y + 2 + l.selectionHeight
 	x := l.inspector.x + 2
@@ -72,6 +71,7 @@ func (m *Model) resize(width, height int) {
 	l.detail = rect{l.inspector.x + 2, l.container.y + 1, m.rightWidth - 6, max(1, l.inspector.y+l.inspector.h-1-(l.container.y+1))}
 	m.inspector.Width, m.inspector.Height = max(1, l.detail.w), l.detail.h
 	m.layout = l
+	m.syncTable()
 	if m.evidenceMenu {
 		m.moveEvidence(0)
 	}

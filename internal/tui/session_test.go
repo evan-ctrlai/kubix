@@ -233,3 +233,101 @@ func TestRepeatedContextSwitchCleanup(t *testing.T) {
 	m.Close()
 	assertClosed(t, made[3])
 }
+
+func TestFailedOrCancelledContextSwitchRestoresSession(t *testing.T) {
+	m, b, _ := testModel(t)
+	capture := testCapture("keep-me", "original failure line")
+	publishCapture(m, capture, "Found original failure [E1].")
+	if !m.openCaptured(findAnchor(t, m, "keep-me", "E1").item) {
+		t.Fatal("failed to open captured evidence")
+	}
+	m.prompt.SetValue("draft follow-up")
+	wantKind := m.kind
+
+	// Failed switch clears visible state while in flight, then restores previous session.
+	m.ConfigureContexts([]ContextChoice{{Name: "broken", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+		return Session{}, errors.New("unreachable")
+	})
+	m.showContexts()
+	cmd := m.contextKey("enter")
+	if len(m.turns) != 0 || m.captured != nil || m.prompt.Value() != "" {
+		t.Fatal("in-flight switch did not blank previous session view")
+	}
+	m.Update(cmd())
+	if m.backend != b || len(m.turns) != 1 || m.captured == nil || m.captured.item.investigation.ID != "keep-me" || m.prompt.Value() != "draft follow-up" || m.kind != wantKind {
+		t.Fatalf("failed switch lost previous session: turns=%d captured=%v prompt=%q kind=%s", len(m.turns), m.captured != nil, m.prompt.Value(), m.kind)
+	}
+
+	// Cancelled switch also restores the previous session cleanly.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	next := closingAgent(newFakeBackend())
+	m.ConfigureContexts([]ContextChoice{{Name: "slow", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+		close(started)
+		<-release
+		return Session{next.backend, next}, nil
+	})
+	m.showContexts()
+	cmd = m.contextKey("enter")
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	<-started
+	m.contextKey("esc")
+	close(release)
+	<-done
+	assertClosed(t, next)
+	if len(m.turns) != 1 || m.captured == nil || m.captured.item.investigation.ID != "keep-me" || m.prompt.Value() != "draft follow-up" {
+		t.Fatal("cancelled switch lost previous session")
+	}
+
+	// Successful switch permanently discards the saved snapshot.
+	okNext := closingAgent(newFakeBackend())
+	m.ConfigureContexts([]ContextChoice{{Name: "ok", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+		return Session{okNext.backend, okNext}, nil
+	})
+	m.showContexts()
+	cmd = m.contextKey("enter")
+	m.Update(cmd())
+	if m.backend != okNext.backend || len(m.turns) != 0 || m.captured != nil || m.pendingRestore != nil {
+		t.Fatal("successful switch retained old session data")
+	}
+}
+
+func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
+	m, _, _ := testModel(t)
+	m.resize(120, 36)
+	next := closingAgent(newFakeBackend())
+	m.ConfigureContexts([]ContextChoice{
+		{Name: "ctx-a", Namespace: "ns-a", Current: true},
+		{Name: "ctx-b", Namespace: "ns-b"},
+		{Name: "ctx-c", Namespace: "ns-c"},
+	}, func(_ context.Context, name string) (Session, error) {
+		if name != "ctx-b" {
+			return Session{}, errors.New("unexpected context")
+		}
+		return Session{next.backend, next}, nil
+	})
+	m.showContexts()
+	m.contextKey("j")
+	m.contextKey("j")
+	m.contextKey("k")
+	if m.contextChoice != 1 {
+		t.Fatalf("context menu j/k choice=%d, want 1", m.contextChoice)
+	}
+	// Outside click dismisses.
+	m.Update(tea.MouseMsg{X: 0, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.contextMenu {
+		t.Fatal("outside click did not dismiss context menu")
+	}
+	// Click second item (ctx-b) to switch.
+	m.showContexts()
+	area := m.contextRect()
+	_, cmd := m.Update(tea.MouseMsg{X: area.x + 4, Y: area.y + 3 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if cmd == nil {
+		t.Fatal("clicking context item did not start switch")
+	}
+	m.Update(cmd())
+	if m.backend != next.backend {
+		t.Fatal("mouse context selection did not activate chosen context")
+	}
+}

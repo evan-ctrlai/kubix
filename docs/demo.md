@@ -26,7 +26,7 @@ This PNG renders the real `Model.View()` output of
 collector and agent, opens a rendered evidence citation and verifies the
 captured failure line. It is a deterministic/headless terminal-view snapshot,
 not a screenshot of a desktop terminal or a recording of a live incident.
-Generated on November 18, 2026. Capture timestamps may change when regenerated.
+Generated on December 14, 2026. Capture timestamps may change when regenerated.
 
 The raw terminal view is retained in [crashloop-demo.ansi](assets/crashloop-demo.ansi).
 No frames or diagnostic text have been fabricated or composited into the UI.
