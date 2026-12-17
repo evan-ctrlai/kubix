@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"kubix/internal/core"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 const MaxToolChars = 24000

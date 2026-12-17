@@ -6,7 +6,7 @@ import (
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"os"
 	"strings"
 	"sync/atomic"

@@ -12,11 +12,11 @@ import (
 
 	"k8s.io/client-go/tools/clientcmd"
 
-	"kubix/internal/agent"
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/kube"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/kube"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 // Run only after labs/crashloop's setup and RBAC verification. No cluster

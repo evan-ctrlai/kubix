@@ -28,7 +28,7 @@ import (
 	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 var _ core.Backend = (*Backend)(nil)

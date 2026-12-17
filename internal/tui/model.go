@@ -14,8 +14,8 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 
-	"kubix/internal/core"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 type pane int
@@ -39,8 +39,16 @@ type Model struct {
 	rootCtx                                                                   context.Context
 	contexts                                                                  []ContextChoice
 	openSession                                                               SessionOpener
-	contextMenu, switching                                                    bool
+	openNamespace                                                             NamespaceSessionOpener
+	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch             bool
 	contextChoice                                                             int
+	namespaceInput                                                            textinput.Model
+	namespaceChoices                                                          []string
+	namespaceChoice                                                           int
+	namespaceLoading, namespaceLimited                                        bool
+	namespaceNotice                                                           string
+	namespaceGeneration                                                       uint64
+	namespaceCancel                                                           context.CancelFunc
 	switchGeneration                                                          uint64
 	switchCancel                                                              context.CancelFunc
 	activeSessionCancel                                                       context.CancelFunc
@@ -108,7 +116,7 @@ func New(ctx context.Context, backend core.Backend, investigator core.Investigat
 	})
 	m := &Model{
 		rootCtx: rootCtx, ctx: ctx, cancel: cancel, backend: backend, investigator: investigator, demo: demo,
-		prompt: prompt, table: t, kind: "pods", cursor: -1, inspectorMode: "details",
+		prompt: prompt, namespaceInput: newNamespaceInput(), table: t, kind: "pods", cursor: -1, inspectorMode: "details",
 		activity: "Ready to explore", listNotice: "Loading pods…",
 		detailText:   "Select a resource and press Enter to inspect it.",
 		conversation: viewport.New(40, 20), inspector: viewport.New(60, 15),
@@ -130,6 +138,9 @@ func (m *Model) Init() tea.Cmd { return tea.Batch(textinput.Blink, m.refresh()) 
 // Close cancels any outstanding Kubernetes or model calls.
 func (m *Model) Close() {
 	m.cancel()
+	if m.namespaceCancel != nil {
+		m.namespaceCancel()
+	}
 	if m.switchCancel != nil {
 		m.switchCancel()
 	}
@@ -148,6 +159,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case sessionResultMsg:
 		return m, m.finishSwitch(msg)
+	case namespaceListMsg:
+		m.handleNamespaceList(msg)
+		return m, nil
 	case listResultMsg:
 		if msg.generation != m.listGeneration {
 			return m, nil
@@ -228,7 +242,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.renderConversation(true)
 		return m, nil
 	case tea.MouseMsg:
-		if !m.help && !m.contextMenu && !m.switching {
+		if !m.help && !m.contextMenu && !m.namespaceMenu && !m.switching {
 			return m, m.mouse(msg)
 		}
 		return m, nil
@@ -239,12 +253,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.Close()
 			return m, tea.Quit
 		}
+		if m.namespaceMenu {
+			return m, m.namespaceKey(msg)
+		}
 		if m.contextMenu || m.switching {
 			return m, m.contextKey(key)
 		}
 		if key == "ctrl+k" {
 			m.showContexts()
 			return m, nil
+		}
+		if key == "ctrl+n" {
+			return m, m.showNamespaces()
 		}
 		if m.evidenceMenu {
 			m.evidenceKey(key)
@@ -338,8 +358,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	// Blink messages still belong to the text input, without stealing focus.
+	// Blink messages still belong to the active text input, without stealing focus.
 	var cmd tea.Cmd
+	if m.namespaceMenu {
+		m.namespaceInput, cmd = m.namespaceInput.Update(msg)
+		return m, cmd
+	}
 	m.prompt, cmd = m.prompt.Update(msg)
 	return m, cmd
 }

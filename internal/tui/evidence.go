@@ -12,8 +12,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"sigs.k8s.io/yaml"
 
-	"kubix/internal/core"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 var evidenceToken = regexp.MustCompile(`\[(E[1-9][0-9]*)\]`)

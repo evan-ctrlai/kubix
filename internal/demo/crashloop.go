@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"kubix/internal/core"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 var _ core.CrashLoopCollector = (*Backend)(nil)

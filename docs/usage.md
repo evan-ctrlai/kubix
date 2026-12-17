@@ -11,8 +11,15 @@ Kubernetes mutation tools, shell execution, pod exec, or port forwarding.
 
 ## Install
 
-Go 1.26 or newer is required to build from source. The resulting executable
-runs without Go or Python installed.
+Download a release archive from [GitHub Releases](https://github.com/evan-ctrlai/kubix/releases),
+or install with Go 1.26+:
+
+```sh
+go install github.com/evan-ctrlai/kubix/cmd/kubix@latest
+kubix --demo
+```
+
+Or build from source (the resulting executable runs without Go or Python installed):
 
 ```sh
 # Linux / macOS
@@ -66,11 +73,17 @@ Nodes are cluster-scoped, and access still depends on your Kubernetes
 permissions.
 
 Press **Ctrl+K** to choose a context in the loaded kubeconfig; Enter opens it
-and Esc cancels. Context and effective namespace remain visible. Switching
-cancels old work and clears resources, conversation and captured evidence rather
-than mixing clusters. It does not update kubeconfig `current-context`. Kubix
-still operates on one context at a time, not a fleet-wide aggregate. Only use
-trusted kubeconfig files: their authentication plugins may execute local helpers.
+and Esc cancels. Press **Ctrl+N** to switch namespace scope within the active
+context (including explicitly expanding to all namespaces). When RBAC allows
+listing namespaces, **Ctrl+N** shows a bounded first page of up to 100
+namespaces; when listing is denied (`403`), you can still type any known
+namespace directly and press Enter. Context and effective namespace remain
+visible. Switching cancels old work and clears resources, conversation and
+captured evidence rather than mixing clusters or scopes. It does not update
+kubeconfig `current-context`. Kubix still operates on one context at a time,
+not a fleet-wide aggregate. See [rbac-readonly.yaml](rbac-readonly.yaml) for a
+least-privilege read-only Role/ClusterRole template. Only use trusted kubeconfig
+files: their authentication plugins may execute local helpers.
 
 In the resource pane, **]** loads the next page and **[** returns to a previous
 page. Each page replaces the rows rather than accumulating an unbounded list.
@@ -142,6 +155,8 @@ the conversation and resource names more room.
 | `k` | Cycle resource kinds and AI discoveries |
 | `c` | Cycle containers in the selected pod |
 | `/` | Focus the question input |
+| `Ctrl+K` | Choose context and namespace scope |
+| `Ctrl+N` | Switch namespace scope (or all namespaces) |
 | `Ctrl+R` | Refresh resources |
 | `Ctrl+Q` | Quit |
 | `?` | Show help |

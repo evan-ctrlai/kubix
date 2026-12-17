@@ -14,8 +14,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
-	"kubix/internal/agent"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 func readerFixture() *clientcmdapi.Config {

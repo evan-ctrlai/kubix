@@ -1,7 +1,7 @@
 package main
 
 import (
-	"kubix/internal/cli"
+	"github.com/evan-ctrlai/kubix/internal/cli"
 	"os"
 )
 

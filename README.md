@@ -42,8 +42,16 @@ incident autopilot**. A valid citation proves provenance, not diagnostic truth.
 
 ## Try it in two minutes
 
-Build from source with **Go 1.26+**. The resulting binary needs neither Go nor
-Python installed. Initial dependency downloads require network access.
+Download a pre-built binary from [GitHub Releases](https://github.com/evan-ctrlai/kubix/releases),
+install directly with Go **1.26+**:
+
+```sh
+go install github.com/evan-ctrlai/kubix/cmd/kubix@latest
+kubix --demo
+```
+
+Or build from source (the resulting binary needs neither Go nor Python installed;
+initial dependency downloads require network access):
 
 ```sh
 git clone https://github.com/evan-ctrlai/kubix.git
@@ -75,20 +83,24 @@ screenshot reproduction, see [the demo guide](docs/demo.md).
 
 ## Connect to a real cluster
 
-Prefer a dedicated read-only kubeconfig and choose scope explicitly:
+Prefer a dedicated read-only kubeconfig (see the least-privilege RBAC manifest in
+[docs/rbac-readonly.yaml](docs/rbac-readonly.yaml)) and choose scope explicitly:
 
 ```sh
 ./bin/kubix --kubeconfig /path/to/reader-config --context my-cluster --namespace my-app
 ```
 
-Press **Ctrl+K** for in-app context selection. Switching cancels outstanding work
-and clears the old conversation and evidence. Namespace scope follows the chosen
-context unless explicitly overridden with `--namespace` or `-A`. In the resource
-pane, **[ / ]** navigate bounded pages; Ctrl+R restarts at the first page.
-Kubix does not change your current kubeconfig context and does not aggregate
-multiple clusters into one investigation. Without a model you can
-browse resources, inspect logs, capture Pod evidence and use supported
-deterministic investigations. General natural-language questions need a model.
+Press **Ctrl+K** for in-app context selection and **Ctrl+N** to switch namespace
+scope (or explicitly expand to all namespaces). If your RBAC denies cluster-wide
+namespace listing (`403`), **Ctrl+N** still lets you type any namespace directly.
+Switching cancels outstanding work and clears the old conversation and evidence.
+Namespace scope follows the chosen context unless explicitly overridden with
+`--namespace` or `-A`. In the resource pane, **[ / ]** navigate bounded pages;
+Ctrl+R restarts at the first page. Kubix does not change your current kubeconfig
+context and does not aggregate multiple clusters into one investigation. Without
+a model you can browse resources, inspect logs, capture Pod evidence and use
+supported deterministic investigations. General natural-language questions need
+a model.
 
 For a local OpenAI-compatible model server:
 
@@ -152,8 +164,10 @@ exercise deterministic safeguards, not a model-accuracy benchmark.
 - Models can misinterpret valid evidence. Review the sources before acting.
 - The application's captured Pod evidence is session-local, not a durable audit
   store. Explicit validation tools may write reports.
-- No source license has been selected. Dependencies and model weights retain
-  their own licenses; model weights are not distributed in this repository.
+- Licensed under the [Apache License 2.0](LICENSE). Dependencies and model
+  weights retain their own licenses; model weights are not distributed in this
+  repository. See [SECURITY.md](SECURITY.md) for the security model and
+  vulnerability reporting.
 
 ## Develop
 

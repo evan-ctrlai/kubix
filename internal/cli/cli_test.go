@@ -54,6 +54,13 @@ func TestVersionAndHelp(t *testing.T) {
 	if Run([]string{"--version"}, &out, &errout) != 0 || !strings.Contains(out.String(), "(Go)") {
 		t.Fatal(out.String(), errout.String())
 	}
+	prevVer, prevCommit, prevDate := Version, Commit, Date
+	defer func() { Version, Commit, Date = prevVer, prevCommit, prevDate }()
+	Version, Commit, Date = "0.3.0", "abc1234", "2026-12-17T00:00:00Z"
+	out.Reset()
+	if Run([]string{"--version"}, &out, &errout) != 0 || !strings.Contains(out.String(), "kubix 0.3.0 (Go, commit abc1234, built 2026-12-17T00:00:00Z)") {
+		t.Fatalf("unexpected ldflags version output: %q", out.String())
+	}
 	out.Reset()
 	if Run([]string{"--help"}, &out, &errout) != 0 || !strings.Contains(out.String(), "--demo") && !strings.Contains(out.String(), "-demo") {
 		t.Fatal(out.String(), errout.String())

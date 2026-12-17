@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/demo"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/demo"
 )
 
 type captureBackend struct {

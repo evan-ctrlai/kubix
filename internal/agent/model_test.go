@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/config"
 )
 
 func TestHTTPModelRequestAndCredentials(t *testing.T) {
