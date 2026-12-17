@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/redact"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 const systemPrompt = `You are Kubix, a read-only Kubernetes investigator in a terminal.

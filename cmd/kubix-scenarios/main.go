@@ -4,7 +4,7 @@ package main
 import (
 	"flag"
 	"fmt"
-	"kubix/internal/labtest"
+	"github.com/evan-ctrlai/kubix/internal/labtest"
 	"os"
 )
 

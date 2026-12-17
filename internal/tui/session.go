@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"strings"
 )
 
@@ -38,6 +38,8 @@ func (m *Model) showContexts() {
 	}
 	m.kindMenu = false
 	m.evidenceMenu = false
+	m.namespaceMenu = false
+	m.namespaceInput.Blur()
 	m.help = false
 	m.contextMenu = true
 	for i, c := range m.contexts {
@@ -97,6 +99,13 @@ func (m *Model) clearSessionView() {
 	m.evidenceChoice = 0
 	m.evidenceTop = 0
 	m.kindMenu = false
+	m.namespaceLoading = false
+	m.namespaceChoices = nil
+	m.namespaceGeneration++
+	if m.namespaceCancel != nil {
+		m.namespaceCancel()
+		m.namespaceCancel = nil
+	}
 	m.kind = "pods"
 	m.kindChoice = 0
 	m.inspectorMode = "details"
@@ -140,12 +149,20 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	if !m.switching || msg.generation != m.switchGeneration {
 		return nil
 	}
+	isNamespace := m.pendingNamespaceSwitch
 	m.switching = false
+	m.pendingNamespaceSwitch = false
 	m.contextMenu = false
+	m.namespaceMenu = false
+	m.namespaceInput.Blur()
 	if msg.err != nil || msg.session.Backend == nil || msg.session.Investigator == nil {
 		m.switchCancel()
 		m.switchCancel = nil
-		m.activity = "Context switch failed; previous context retained (check configuration and access)"
+		if isNamespace {
+			m.activity = "Namespace switch failed; previous scope retained (check configuration and access)"
+		} else {
+			m.activity = "Context switch failed; previous context retained (check configuration and access)"
+		}
 		return m.refresh()
 	}
 	if m.activeSessionCancel != nil {
@@ -155,10 +172,19 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	m.switchCancel = nil
 	m.backend = msg.session.Backend
 	m.investigator = msg.session.Investigator
-	for i := range m.contexts {
-		m.contexts[i].Current = i == m.contextChoice
+	if isNamespace {
+		for i := range m.contexts {
+			if m.contexts[i].Current || m.contexts[i].Name == m.backend.ContextName() {
+				m.contexts[i].Namespace = m.backend.Namespace()
+			}
+		}
+		m.activity = "Namespace switched; previous conversation and evidence cleared"
+	} else {
+		for i := range m.contexts {
+			m.contexts[i].Current = i == m.contextChoice
+		}
+		m.activity = "Context switched; previous conversation and evidence cleared"
 	}
-	m.activity = "Context switched; previous conversation and evidence cleared"
 	return m.refresh()
 }
 func (m *Model) contextMenuView() string {

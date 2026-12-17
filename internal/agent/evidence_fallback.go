@@ -3,7 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"sort"
 	"strings"
 )

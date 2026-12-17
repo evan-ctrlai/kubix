@@ -3,7 +3,7 @@ package agent
 import (
 	"encoding/json"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 // The server constrains output shape; the renderer independently verifies every

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 func TestCrashLoopCaptureFreezesWorkloadAndLogs(t *testing.T) {

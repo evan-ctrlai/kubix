@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 func TestInvestigationEncodingSharesMetadataAndPreservesCapture(t *testing.T) {

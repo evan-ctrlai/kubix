@@ -19,7 +19,7 @@ import (
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 const (

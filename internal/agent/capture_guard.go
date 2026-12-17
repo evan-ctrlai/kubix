@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 // These match explicit diagnostic annotations, not ordinary prose containing

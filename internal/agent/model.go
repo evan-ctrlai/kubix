@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"strings"
 
-	"kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/config"
 )
 
 type FunctionCall struct {

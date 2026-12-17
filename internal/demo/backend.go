@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 //go:embed cluster.json

@@ -1,0 +1,76 @@
+# Least-privilege read-only RBAC for Kubix
+#
+# Kubix only performs bounded `get` and `list` operations on the resources
+# below. It never reads Secrets, never runs `pods/exec` or `pods/portforward`,
+# never watches streams, and never mutates workloads.
+#
+# Option A (Recommended): Namespace-scoped Role
+# Replace `target-namespace` and the subject (`ServiceAccount`, `User`, or
+# `Group`) with your own namespace and identity.
+#
+#   kubectl apply -f docs/rbac-readonly.yaml
+#
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubix-reader
+  namespace: target-namespace
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubix-reader-binding
+  namespace: target-namespace
+subjects:
+  - kind: ServiceAccount
+    name: kubix-reader
+    namespace: target-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubix-reader
+---
+# Option B (Optional): Cluster-scoped read-only access
+# Uncomment only if you explicitly need `--all-namespaces`, `nodes` browsing,
+# or bounded namespace discovery in the in-app namespace picker (Ctrl+N).
+# Without `namespaces` list permission, Ctrl+N still lets you type any known
+# namespace explicitly.
+#
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRole
+# metadata:
+#   name: kubix-cluster-reader
+# rules:
+#   - apiGroups: [""]
+#     resources: ["namespaces", "nodes", "pods", "pods/log", "services", "events"]
+#     verbs: ["get", "list"]
+#   - apiGroups: ["apps"]
+#     resources: ["deployments", "replicasets"]
+#     verbs: ["get", "list"]
+#   - apiGroups: ["discovery.k8s.io"]
+#     resources: ["endpointslices"]
+#     verbs: ["get", "list"]
+# ---
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: kubix-cluster-reader-binding
+# subjects:
+#   - kind: ServiceAccount
+#     name: kubix-reader
+#     namespace: target-namespace
+# roleRef:
+#   apiGroup: rbac.authorization.k8s.io
+#   kind: ClusterRole
+#   name: kubix-cluster-reader

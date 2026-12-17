@@ -14,15 +14,27 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"kubix/internal/agent"
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/demo"
-	"kubix/internal/kube"
-	"kubix/internal/tui"
+	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/demo"
+	"github.com/evan-ctrlai/kubix/internal/kube"
+	"github.com/evan-ctrlai/kubix/internal/tui"
 )
 
-const Version = "0.2.0"
+// Build metadata overridden via -ldflags during tagged releases.
+var (
+	Version = "0.2.0-dev"
+	Commit  = "none"
+	Date    = "unknown"
+)
+
+func versionLine() string {
+	if Commit != "" && Commit != "none" && Date != "" && Date != "unknown" {
+		return fmt.Sprintf("kubix %s (Go, commit %s, built %s)", Version, Commit, Date)
+	}
+	return fmt.Sprintf("kubix %s (Go)", Version)
+}
 
 type Options struct {
 	Demo, AllNamespaces, Version                    bool
@@ -89,7 +101,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if opts.Version {
-		fmt.Fprintf(stdout, "kubix %s (Go)\n", Version)
+		fmt.Fprintln(stdout, versionLine())
 		return 0
 	}
 	settings, err := config.FromEnv(opts.ModelURL, opts.Model, opts.Demo)
@@ -113,6 +125,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	investigator := agent.New(backend, settings, opts.Demo)
 	workspace := tui.New(ctx, backend, investigator, opts.Demo)
 	if !opts.Demo {
+		workspace.ConfigureNamespaces(namespaceSessionOpener(opts, settings))
 		choices, discoveryErr := kube.ListContexts(opts.Kubeconfig)
 		if discoveryErr == nil {
 			contexts := make([]tui.ContextChoice, 0, len(choices))
@@ -145,6 +158,34 @@ func sessionOpener(opts Options, settings config.ModelSettings) tui.SessionOpene
 			return tui.Session{}, err
 		}
 		selected, err := kube.NewScoped(name, opts.Kubeconfig, kube.ScopeOptions{Namespace: opts.Namespace, NamespaceExplicit: opts.NamespaceExplicit, AllNamespaces: opts.AllNamespaces})
+		if err != nil {
+			return tui.Session{}, err
+		}
+		if err := sessionCtx.Err(); err != nil {
+			return tui.Session{}, err
+		}
+		next := agent.New(selected, settings, false)
+		if err := sessionCtx.Err(); err != nil {
+			next.Close()
+			return tui.Session{}, err
+		}
+		return tui.Session{Backend: selected, Investigator: next}, nil
+	}
+}
+
+// namespaceSessionOpener constructs an independent session for the active
+// context with a new namespace scope without writing kubeconfig.
+func namespaceSessionOpener(opts Options, settings config.ModelSettings) tui.NamespaceSessionOpener {
+	return func(sessionCtx context.Context, contextName, namespace string, allNamespaces bool) (tui.Session, error) {
+		if err := sessionCtx.Err(); err != nil {
+			return tui.Session{}, err
+		}
+		targetContext := contextName
+		if targetContext == "in-cluster" && opts.Kubeconfig == "" && opts.Context == "" {
+			targetContext = ""
+		}
+		scope := kube.ScopeOptions{Namespace: namespace, NamespaceExplicit: !allNamespaces, AllNamespaces: allNamespaces}
+		selected, err := kube.NewScoped(targetContext, opts.Kubeconfig, scope)
 		if err != nil {
 			return tui.Session{}, err
 		}

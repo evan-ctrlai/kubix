@@ -1,4 +1,4 @@
-module kubix
+module github.com/evan-ctrlai/kubix
 
 go 1.26.0
 

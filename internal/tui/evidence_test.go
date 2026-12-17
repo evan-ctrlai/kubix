@@ -12,10 +12,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 
-	"kubix/internal/agent"
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/demo"
+	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/demo"
 )
 
 func testCapture(id, payload string) *core.Investigation {

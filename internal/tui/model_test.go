@@ -16,10 +16,10 @@ import (
 	"github.com/muesli/termenv"
 	"sigs.k8s.io/yaml"
 
-	"kubix/internal/agent"
-	"kubix/internal/config"
-	"kubix/internal/core"
-	"kubix/internal/demo"
+	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/demo"
 )
 
 type logCall struct {

@@ -2,7 +2,7 @@ package labtest
 
 import (
 	"encoding/json"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"os"
 	"path/filepath"
 	"strings"

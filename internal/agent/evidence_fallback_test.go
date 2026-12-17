@@ -2,8 +2,8 @@ package agent
 
 import (
 	"context"
-	"kubix/internal/config"
-	"kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"strings"
 	"testing"
 )
