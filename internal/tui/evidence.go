@@ -16,7 +16,12 @@ import (
 	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
-var evidenceToken = regexp.MustCompile(`\[(E[1-9][0-9]*)\]`)
+var (
+	evidenceToken         = regexp.MustCompile(`\[(E[1-9][0-9]*)\]`)
+	citationLinkStyle     = lipgloss.NewStyle().Foreground(cyan).Underline(true).Bold(true)
+	evidenceRowStyle      = lipgloss.NewStyle().Foreground(textColor)
+	evidenceSelectedStyle = lipgloss.NewStyle().Foreground(cyan).Background(selectedBG).Bold(true)
+)
 
 // Coordinates are cells in the fully rendered conversation, before viewport
 // scrolling. Each anchor owns its turn's capture, so E1 never resolves globally.
@@ -55,7 +60,7 @@ func (m *Model) anchorCitations(rendered string, offset, turn int, investigation
 			x := ansi.StringWidth(plain[:match[0]])
 			width := ansi.StringWidth(plain[match[0]:match[1]])
 			m.citationAnchors = append(m.citationAnchors, citationAnchor{x, offset + row, width, evidenceItem{investigation, id, turn}})
-			styled := lipgloss.NewStyle().Foreground(cyan).Underline(true).Bold(true).Render(plain[match[0]:match[1]])
+			styled := citationLinkStyle.Render(plain[match[0]:match[1]])
 			line = ansi.Cut(line, 0, x) + styled + ansi.Cut(line, x+width, ansi.StringWidth(line))
 		}
 		lines[row] = line
@@ -236,13 +241,13 @@ func (m *Model) evidenceMenuView() string {
 	for row := 0; row < area.h-4; row++ {
 		index := m.evidenceTop + row
 		line := ""
-		style := lipgloss.NewStyle().Foreground(textColor)
+		style := evidenceRowStyle
 		if index < len(m.evidenceItems) {
 			item := m.evidenceItems[index]
 			observation, citation, _ := item.investigation.ResolveCitation(item.citationID)
 			line = fmt.Sprintf(" %d · [%s] %s · %s", item.turn+1, citation.ID, oneLine(citation.Label, 200), oneLine(observation.State, 50))
 			if index == m.evidenceChoice {
-				style = style.Foreground(cyan).Background(selectedBG).Bold(true)
+				style = evidenceSelectedStyle
 			}
 		}
 		rows = append(rows, style.Render(fitLine(line, area.w-2)))

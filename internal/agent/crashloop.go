@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -219,27 +220,34 @@ func hasCapturedPayload(inv *core.Investigation) bool {
 	return false
 }
 
+var focusedJSONSpecs = buildFocusedJSONSpecs()
+
+func buildFocusedJSONSpecs() []core.PointerCitationSpec {
+	paths := make([]string, 0, 66)
+	paths = append(paths, "/status", "/summary", "/details/owners", "/details/ready_replicas", "/details/desired_replicas")
+	for n := range 5 {
+		paths = append(paths, fmt.Sprintf("/events/%d/summary", n))
+	}
+	for n := range 8 {
+		for _, field := range []string{"restart_count", "ready", "state/terminated/reason", "state/terminated/exit_code", "state/waiting/reason", "last_state/terminated/reason", "last_state/terminated/exit_code"} {
+			paths = append(paths, fmt.Sprintf("/details/containers/%d/%s", n, field))
+		}
+	}
+	specs := make([]core.PointerCitationSpec, len(paths))
+	for i, path := range paths {
+		label := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
+		specs[i] = core.PointerCitationSpec{Pointer: path, LabelSuffix: " · " + label}
+	}
+	return specs
+}
+
 func addFocusedCitations(inv *core.Investigation) {
 	for _, o := range inv.Observations {
 		if o.State == "unavailable" || o.State == "changed" {
 			continue
 		}
 		if o.Format == "json" {
-			paths := []string{"/status", "/summary", "/details/owners", "/details/ready_replicas", "/details/desired_replicas"}
-			for n := range 5 {
-				paths = append(paths, fmt.Sprintf("/events/%d/summary", n))
-			}
-			for n := range 8 {
-				for _, field := range []string{"restart_count", "ready", "state/terminated/reason", "state/terminated/exit_code", "state/waiting/reason", "last_state/terminated/reason", "last_state/terminated/exit_code"} {
-					paths = append(paths, fmt.Sprintf("/details/containers/%d/%s", n, field))
-				}
-			}
-			for _, path := range paths {
-				if _, ok := core.JSONPointerValue(o.Payload, path); ok {
-					label := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
-					_, _ = inv.AddCitation(core.EvidenceCitation{ObservationID: o.ID, Label: o.Title + " · " + label, JSONPointer: path})
-				}
-			}
+			inv.AddJSONCitations(o.ID, o.Title, focusedJSONSpecs)
 		} else if o.Format == "log" && o.Payload != "" {
 			lines := strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
 			chosen := []int{}
@@ -278,18 +286,21 @@ func citationPayload(o core.Observation, c core.EvidenceCitation) string {
 // model citations. A prefix of a large capture never exposes its full ID.
 func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 	entries := []map[string]any{}
-	sources := []map[string]any{}
+	sources := make([]map[string]any, 0, len(inv.Observations))
 	visible := map[string]bool{}
 	focusedSent := map[string]bool{}
-	limits := []string{}
+	limits := make([]string, 0, min(len(inv.Limitations), 12))
 	for _, limit := range inv.Limitations[:min(len(inv.Limitations), 12)] {
 		limits = append(limits, redact.Text(limit, 500))
 	}
-	for _, o := range inv.Observations {
+	obsByID := make(map[string]*core.Observation, len(inv.Observations))
+	for idx := range inv.Observations {
+		o := &inv.Observations[idx]
+		obsByID[o.ID] = o
 		// Keep source identity and collection gaps even when no target fits. The
 		// immutable full payload remains in the capture, not repeated per field.
 		source := map[string]any{"id": o.ID, "title": o.Title, "source": o.Source, "ref": o.Ref, "captured_at": o.CapturedAt, "state": o.State, "query": o.Query, "format": o.Format}
-		if stream := logStream(o); stream != "" {
+		if stream := logStream(*o); stream != "" {
 			source["log_stream"] = stream
 		}
 		if o.ResourceVersion != "" {
@@ -303,51 +314,107 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 		}
 		sources = append(sources, source)
 	}
-	payload := map[string]any{"target": inv.Target, "context": redact.Text(inv.Context, 200), "limitations": limits, "sources": sources, "evidence": entries, "omitted_citations": len(inv.Citations)}
+	totalCitations := len(inv.Citations)
+	payload := map[string]any{"target": inv.Target, "context": redact.Text(inv.Context, 200), "limitations": limits, "sources": sources, "evidence": entries, "omitted_citations": totalCitations}
 	metadata, err := json.Marshal(payload)
 	if err != nil || len(metadata) > MaxToolChars {
 		return `{"evidence":[],"omitted":true,"reason":"Capture metadata exceeds the inference budget"}`, visible
 	}
+	baseBytes := len(metadata)
+	initOmittedDigits := len(strconv.Itoa(totalCitations))
+	entriesBytes := 0
+
+	parsedJSON := make(map[string]any, len(inv.Observations))
+	parsedOK := make(map[string]bool, len(inv.Observations))
+	logLines := make(map[string][]string, len(inv.Observations))
+
 	for _, c := range orderedCaptureCitations(inv) {
-		o, resolved, ok := inv.ResolveCitation(c.ID)
-		if !ok || (o.State != "captured" && o.State != "sampled") {
+		o := obsByID[c.ObservationID]
+		if o == nil || (o.State != "captured" && o.State != "sampled") {
 			continue
 		}
-		focused := resolved.JSONPointer != "" || resolved.LineStart > 0
+		focused := c.JSONPointer != "" || c.LineStart > 0
 		if !focused && focusedSent[o.ID] {
 			// Narrow targets already carry the useful excerpts for this source.
 			// Its broad ID stays hidden because its full payload was not sent.
 			continue
 		}
-		content := citationPayload(o, resolved)
+		var content string
+		if c.JSONPointer != "" {
+			if o.Format != "json" || c.LineStart != 0 || c.LineEnd != 0 {
+				continue
+			}
+			ok, seen := parsedOK[o.ID]
+			if !seen {
+				var root any
+				ok = json.Unmarshal([]byte(o.Payload), &root) == nil
+				parsedOK[o.ID] = ok
+				if ok {
+					parsedJSON[o.ID] = root
+				}
+			}
+			if !ok {
+				continue
+			}
+			val, found := core.ResolveJSONPointer(parsedJSON[o.ID], c.JSONPointer)
+			if !found {
+				continue
+			}
+			encodedVal, err := json.Marshal(val)
+			if err != nil {
+				continue
+			}
+			content = string(encodedVal)
+		} else if c.LineStart != 0 || c.LineEnd != 0 {
+			if o.Format != "log" || o.Payload == "" || c.LineStart < 1 || c.LineEnd < c.LineStart {
+				continue
+			}
+			lines, seen := logLines[o.ID]
+			if !seen {
+				lines = strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
+				logLines[o.ID] = lines
+			}
+			if c.LineEnd > len(lines) {
+				continue
+			}
+			content = strings.Join(lines[c.LineStart-1:c.LineEnd], "\n")
+		} else {
+			content = o.Payload
+		}
 		if len(content) > 6000 {
 			continue
 		}
 		entry := map[string]any{"id": c.ID, "observation_id": o.ID, "label": c.Label, "payload": content}
-		if stream := logStream(o); stream != "" {
+		if stream := logStream(*o); stream != "" {
 			entry["log_stream"] = stream
 		}
-		if resolved.JSONPointer != "" {
-			entry["json_pointer"] = resolved.JSONPointer
+		if c.JSONPointer != "" {
+			entry["json_pointer"] = c.JSONPointer
 		}
-		if resolved.LineStart > 0 {
-			entry["line_start"], entry["line_end"] = resolved.LineStart, resolved.LineEnd
+		if c.LineStart > 0 {
+			entry["line_start"], entry["line_end"] = c.LineStart, c.LineEnd
 		}
-		trial := append(append([]map[string]any(nil), entries...), entry)
-		payload["evidence"] = trial
-		payload["omitted_citations"] = len(inv.Citations) - len(visible) - 1
-		encoded, err := json.Marshal(payload)
-		if err != nil || len(encoded) > MaxToolChars {
+		entryBytes, err := json.Marshal(entry)
+		if err != nil {
 			continue
 		}
-		entries = trial
+		added := len(entryBytes)
+		if len(entries) > 0 {
+			added++ // comma separator inside evidence array
+		}
+		nextOmittedDigits := len(strconv.Itoa(totalCitations - len(visible) - 1))
+		if baseBytes+entriesBytes+added+(nextOmittedDigits-initOmittedDigits) > MaxToolChars {
+			continue
+		}
+		entries = append(entries, entry)
+		entriesBytes += added
 		visible[c.ID] = true
 		if focused {
 			focusedSent[o.ID] = true
 		}
 	}
 	payload["evidence"] = entries
-	payload["omitted_citations"] = len(inv.Citations) - len(visible)
+	payload["omitted_citations"] = totalCitations - len(visible)
 	encoded, _ := json.Marshal(payload)
 	if len(encoded) > MaxToolChars {
 		return `{"evidence":[],"omitted":true,"reason":"Capture metadata exceeds the inference budget"}`, map[string]bool{}
@@ -447,37 +514,61 @@ func renderInvestigationSummary(raw string, inv *core.Investigation, visible map
 }
 
 func deterministicInvestigation(inv *core.Investigation) string {
-	find := func(o core.Observation, pointer string) (string, string) {
-		for _, c := range inv.Citations {
-			if c.ObservationID == o.ID && c.JSONPointer == pointer {
-				value, ok := core.JSONPointerValue(o.Payload, pointer)
-				if ok {
-					return inlineCapture(fmt.Sprint(value)), " [" + c.ID + "]"
-				}
+	type obsPointer struct{ obsID, pointer string }
+	citationIDByPointer := make(map[obsPointer]string, len(inv.Citations))
+	for _, c := range inv.Citations {
+		if c.JSONPointer != "" {
+			key := obsPointer{c.ObservationID, c.JSONPointer}
+			if _, exists := citationIDByPointer[key]; !exists {
+				citationIDByPointer[key] = c.ID
 			}
 		}
-		return "", ""
+	}
+	obsByID := make(map[string]*core.Observation, len(inv.Observations))
+	for idx := range inv.Observations {
+		obsByID[inv.Observations[idx].ID] = &inv.Observations[idx]
+	}
+	find := func(obsID string, root any, pointer string) (string, string) {
+		id, ok := citationIDByPointer[obsPointer{obsID, pointer}]
+		if !ok {
+			return "", ""
+		}
+		value, found := core.ResolveJSONPointer(root, pointer)
+		if !found {
+			return "", ""
+		}
+		return inlineCapture(fmt.Sprint(value)), " [" + id + "]"
 	}
 	facts, owners, events := []string{}, []string{}, []string{}
 	for _, o := range inv.Observations {
 		if o.State != "captured" && o.State != "sampled" {
 			continue
 		}
-		if o.Format == "json" && o.Ref.Kind == "pods" && o.Source == "kubernetes/pods" {
-			status, cited := find(o, "/status")
+		isPod := o.Format == "json" && o.Ref.Kind == "pods" && o.Source == "kubernetes/pods"
+		isOwner := o.Format == "json" && (o.Ref.Kind == "replicasets" || o.Ref.Kind == "deployments")
+		isEvent := o.Format == "json" && o.Source == "kubernetes/events"
+		if !isPod && !isOwner && !isEvent {
+			continue
+		}
+		var root any
+		if json.Unmarshal([]byte(o.Payload), &root) != nil {
+			continue
+		}
+		if isPod {
+			status, cited := find(o.ID, root, "/status")
 			if cited != "" {
 				facts = append(facts, "At capture, pod `"+inlineCapture(o.Ref.Name)+"` was **"+status+"**."+cited)
 			}
 			for n := range 8 {
 				prefix := fmt.Sprintf("/details/containers/%d/", n)
-				name, _ := core.JSONPointerValue(o.Payload, prefix+"name")
-				restarts, rc := find(o, prefix+"restart_count")
-				reason, reasonCitation := find(o, prefix+"last_state/terminated/reason")
-				exit, exitCitation := find(o, prefix+"last_state/terminated/exit_code")
+				name, _ := core.ResolveJSONPointer(root, prefix+"name")
+				restarts, rc := find(o.ID, root, prefix+"restart_count")
+				reason, reasonCitation := find(o.ID, root, prefix+"last_state/terminated/reason")
+				exit, exitCitation := find(o.ID, root, prefix+"last_state/terminated/exit_code")
 				terminationLabel := "last termination"
-				if currentReason, currentRef := find(o, prefix+"state/terminated/reason"); currentRef != "" {
+				if currentReason, currentRef := find(o.ID, root, prefix+"state/terminated/reason"); currentRef != "" {
 					reason, reasonCitation = currentReason, currentRef
-					exit, exitCitation = find(o, prefix+"state/terminated/exit_code")
+					exit, exitCitation = find(o.ID, root, prefix+"state/terminated/exit_code")
 					terminationLabel = "current termination"
 				}
 				if rc == "" && reasonCitation == "" && exitCitation == "" {
@@ -499,8 +590,8 @@ func deterministicInvestigation(inv *core.Investigation) string {
 				}
 			}
 		}
-		if o.Ref.Kind == "replicasets" || o.Ref.Kind == "deployments" {
-			summary, cited := find(o, "/summary")
+		if isOwner {
+			summary, cited := find(o.ID, root, "/summary")
 			if cited != "" {
 				kind := "ReplicaSet"
 				if o.Ref.Kind == "deployments" {
@@ -509,23 +600,32 @@ func deterministicInvestigation(inv *core.Investigation) string {
 				owners = append(owners, "Captured owning "+kind+" `"+inlineCapture(o.Ref.Name)+"`: "+summary+"."+cited)
 			}
 		}
-		if o.Source == "kubernetes/events" {
-			if summary, cited := find(o, "/events/0/summary"); cited != "" {
+		if isEvent {
+			if summary, cited := find(o.ID, root, "/events/0/summary"); cited != "" {
 				events = append(events, "A related event reports: "+summary+"."+cited)
 			}
 		}
 	}
 	seenLogs := map[string]bool{}
+	logLines := map[string][]string{}
 	logCount := 0
 	for _, c := range orderedCaptureCitations(inv) {
 		if c.LineStart == 0 {
 			continue
 		}
-		o, resolved, ok := inv.ResolveCitation(c.ID)
-		if !ok || (o.State != "captured" && o.State != "sampled") {
+		o := obsByID[c.ObservationID]
+		if o == nil || o.Format != "log" || o.Payload == "" || (o.State != "captured" && o.State != "sampled") {
 			continue
 		}
-		line := inlineCapture(citationPayload(o, resolved))
+		lines, seen := logLines[o.ID]
+		if !seen {
+			lines = strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
+			logLines[o.ID] = lines
+		}
+		if c.LineStart < 1 || c.LineEnd < c.LineStart || c.LineEnd > len(lines) {
+			continue
+		}
+		line := inlineCapture(strings.Join(lines[c.LineStart-1:c.LineEnd], "\n"))
 		logKey := o.ID + ":" + line
 		if seenLogs[logKey] {
 			continue

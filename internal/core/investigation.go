@@ -129,6 +129,56 @@ func (i *Investigation) ResolveCitation(id string) (Observation, EvidenceCitatio
 	return Observation{}, EvidenceCitation{}, false
 }
 
+// PointerCitationSpec describes a candidate JSON pointer citation to register
+// against a captured JSON observation.
+type PointerCitationSpec struct {
+	Pointer     string
+	LabelSuffix string
+}
+
+// AddJSONCitations validates candidate JSON pointers against one captured JSON
+// observation, parsing its payload once, and registers each matching citation.
+func (i *Investigation) AddJSONCitations(observationID, labelPrefix string, specs []PointerCitationSpec) []EvidenceCitation {
+	if len(i.Citations) >= 200 || len(specs) == 0 {
+		return nil
+	}
+	var observation *Observation
+	for n := range i.Observations {
+		if i.Observations[n].ID == observationID {
+			observation = &i.Observations[n]
+			break
+		}
+	}
+	if observation == nil || observation.Format != "json" {
+		return nil
+	}
+	var root any
+	if json.Unmarshal([]byte(observation.Payload), &root) != nil {
+		return nil
+	}
+	var added []EvidenceCitation
+	for _, spec := range specs {
+		if len(i.Citations) >= 200 {
+			break
+		}
+		if spec.Pointer == "" {
+			continue
+		}
+		if _, ok := ResolveJSONPointer(root, spec.Pointer); !ok {
+			continue
+		}
+		citation := EvidenceCitation{
+			ID:            fmt.Sprintf("E%d", len(i.Citations)+1),
+			ObservationID: observation.ID,
+			Label:         labelPrefix + spec.LabelSuffix,
+			JSONPointer:   spec.Pointer,
+		}
+		i.Citations = append(i.Citations, citation)
+		added = append(added, citation)
+	}
+	return added
+}
+
 func validCitationTarget(observation Observation, citation EvidenceCitation) bool {
 	if citation.JSONPointer != "" {
 		if observation.Format != "json" || citation.LineStart != 0 || citation.LineEnd != 0 {
@@ -141,8 +191,11 @@ func validCitationTarget(observation Observation, citation EvidenceCitation) boo
 		if observation.Format != "log" || citation.LineStart < 1 || citation.LineEnd < citation.LineStart {
 			return false
 		}
-		lines := strings.Split(strings.TrimSuffix(observation.Payload, "\n"), "\n")
-		return observation.Payload != "" && citation.LineEnd <= len(lines)
+		if observation.Payload == "" {
+			return false
+		}
+		lineCount := strings.Count(strings.TrimSuffix(observation.Payload, "\n"), "\n") + 1
+		return citation.LineEnd <= lineCount
 	}
 	return true
 }
@@ -154,22 +207,40 @@ func JSONPointerValue(payload, pointer string) (any, bool) {
 	if json.Unmarshal([]byte(payload), &value) != nil {
 		return nil, false
 	}
+	return ResolveJSONPointer(value, pointer)
+}
+
+// ResolveJSONPointer resolves an RFC6901 JSON pointer against an already-decoded
+// JSON value without allocating intermediate path slices.
+func ResolveJSONPointer(root any, pointer string) (any, bool) {
 	if pointer == "" {
-		return value, true
+		return root, true
 	}
-	if !strings.HasPrefix(pointer, "/") {
+	if pointer[0] != '/' {
 		return nil, false
 	}
-	for _, part := range strings.Split(pointer[1:], "/") {
-		for n := 0; n < len(part); n++ {
-			if part[n] == '~' {
-				if n+1 >= len(part) || (part[n+1] != '0' && part[n+1] != '1') {
-					return nil, false
-				}
-				n++
-			}
+	value := root
+	rem := pointer[1:]
+	for {
+		var part string
+		slash := strings.IndexByte(rem, '/')
+		if slash < 0 {
+			part = rem
+		} else {
+			part = rem[:slash]
 		}
-		key := strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		key := part
+		if strings.IndexByte(part, '~') >= 0 {
+			for n := 0; n < len(part); n++ {
+				if part[n] == '~' {
+					if n+1 >= len(part) || (part[n+1] != '0' && part[n+1] != '1') {
+						return nil, false
+					}
+					n++
+				}
+			}
+			key = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		}
 		switch node := value.(type) {
 		case map[string]any:
 			var ok bool
@@ -186,8 +257,11 @@ func JSONPointerValue(payload, pointer string) (any, bool) {
 		default:
 			return nil, false
 		}
+		if slash < 0 {
+			return value, true
+		}
+		rem = rem[slash+1:]
 	}
-	return value, true
 }
 
 // Clone gives a conversation turn its own evidence metadata and browser rows.
@@ -206,11 +280,62 @@ func (i *Investigation) Clone() *Investigation {
 	clone.Limitations = append([]string(nil), i.Limitations...)
 	clone.Resources = append([]Resource(nil), i.Resources...)
 	for n := range clone.Resources {
-		data, err := json.Marshal(i.Resources[n].Details)
-		clone.Resources[n].Details = nil
-		if err == nil {
-			_ = json.Unmarshal(data, &clone.Resources[n].Details)
-		}
+		clone.Resources[n].Details = cloneDetailsMap(i.Resources[n].Details)
 	}
 	return &clone
+}
+
+func cloneDetailsMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	if cloned, ok := cloneJSONValue(src); ok {
+		if m, ok := cloned.(map[string]any); ok {
+			return m
+		}
+	}
+	data, err := json.Marshal(src)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if json.Unmarshal(data, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func cloneJSONValue(v any) (any, bool) {
+	switch x := v.(type) {
+	case nil, bool, string, float64, float32, int, int32, int64, uint, uint32, uint64:
+		return x, true
+	case map[string]any:
+		if x == nil {
+			return nil, true
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			c, ok := cloneJSONValue(val)
+			if !ok {
+				return nil, false
+			}
+			out[k] = c
+		}
+		return out, true
+	case []any:
+		if x == nil {
+			return nil, true
+		}
+		out := make([]any, len(x))
+		for idx, val := range x {
+			c, ok := cloneJSONValue(val)
+			if !ok {
+				return nil, false
+			}
+			out[idx] = c
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }

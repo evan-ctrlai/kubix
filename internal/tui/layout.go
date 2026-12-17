@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -62,11 +63,7 @@ func (m *Model) resize(width, height int) {
 	selectorWidth := min(23, max(14, tableWidth/2))
 	l.kindSelector = rect{l.resources.x + m.mainWidth - 2 - selectorWidth, m.bodyY + 1 + l.toolbarHeight/2, selectorWidth, 1}
 	l.kindOptions = rect{l.kindSelector.x, l.kindSelector.y + 1, selectorWidth, len(resourceKinds) + 2}
-	m.table.SetWidth(tableWidth)
-	m.table.SetRows(nil)
 	m.columns = resourceColumns(tableWidth)
-	m.table.SetColumns(bubbleColumns(m.columns))
-	m.table.SetHeight(rowCount + 1) // Bubble table includes its one-row header.
 
 	buttonY := l.inspector.y + 2 + l.selectionHeight
 	x := l.inspector.x + 2
@@ -83,10 +80,22 @@ func (m *Model) resize(width, height int) {
 		m.moveEvidence(0)
 	}
 	if m.drawerOpen {
-		if renderer, err := newMarkdownRenderer(m.conversation.Width); err == nil {
-			m.markdown = renderer
+		profile := lipgloss.ColorProfile()
+		if !m.markdownReady || m.markdownWidth != m.conversation.Width || m.markdownProfile != profile {
+			if renderer, err := newMarkdownRenderer(m.conversation.Width); err == nil {
+				m.markdown = renderer
+				m.markdownWidth = m.conversation.Width
+				m.markdownProfile = profile
+				m.markdownReady = true
+			}
 		}
-		m.renderConversation(false)
+		if m.conversationDirty || m.conversationWidth != m.conversation.Width || m.conversationProfile != profile {
+			m.renderConversation(false)
+		}
 	}
-	m.inspector.SetContent(ansi.Hardwrap(m.detailText, m.inspector.Width, true))
+	if !m.inspectorWrapped || m.inspectorWrapWidth != m.inspector.Width {
+		m.inspector.SetContent(ansi.Hardwrap(m.detailText, m.inspector.Width, true))
+		m.inspectorWrapWidth = m.inspector.Width
+		m.inspectorWrapped = true
+	}
 }

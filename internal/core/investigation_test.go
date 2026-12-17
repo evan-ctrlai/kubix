@@ -67,3 +67,24 @@ func TestCloneRetainsIndependentEvidence(t *testing.T) {
 		t.Fatal("snapshot resource aliases live details")
 	}
 }
+
+func TestAddJSONCitationsParsesOnceAndValidatesPointers(t *testing.T) {
+	i := NewInvestigation("test", "demo", ResourceRef{Kind: "pods", Namespace: "demo", Name: "app", UID: "u1"})
+	full := i.AddObservation(Observation{
+		Title:   "Pod",
+		Format:  "json",
+		Payload: `{"status":"Running","details":{"containers":[{"restart_count":0}]}}`,
+	})
+	added := i.AddJSONCitations(full.ObservationID, "Pod", []PointerCitationSpec{
+		{Pointer: "/status", LabelSuffix: " · status"},
+		{Pointer: "/missing", LabelSuffix: " · missing"},
+		{Pointer: "/details/containers/0/restart_count", LabelSuffix: " · restart count"},
+		{Pointer: "badpointer", LabelSuffix: " · bad"},
+	})
+	if len(added) != 2 {
+		t.Fatalf("expected 2 valid citations, got %d (%+v)", len(added), added)
+	}
+	if added[0].Label != "Pod · status" || added[1].Label != "Pod · restart count" {
+		t.Fatalf("unexpected labels: %+v", added)
+	}
+}

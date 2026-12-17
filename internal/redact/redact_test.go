@@ -2,6 +2,7 @@ package redact
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -55,5 +56,75 @@ func TestBoundsAndUnicode(t *testing.T) {
 	items := make([]any, 150)
 	if len(Value(items, 100).([]any)) != 100 {
 		t.Fatal("list not bounded")
+	}
+}
+
+func TestFastPathEdgeCases(t *testing.T) {
+	// C1 control character (U+0085) must still be stripped via UTF-8 path.
+	if got := Sanitize("hello\u0085world", 100); got != "helloworld" {
+		t.Fatalf("C1 control survived: %q", got)
+	}
+	// Mixed-case auth headers and key-value secrets.
+	if got := Text("HEADER: bEaReR secretTok123 CLIENT_SECRET=xyz999", 200); strings.Contains(got, "secretTok123") || strings.Contains(got, "xyz999") {
+		t.Fatalf("mixed-case secret leaked: %q", got)
+	}
+	// NaN/Inf fall back cleanly without panicking; nil maps/slices stay nil.
+	if got, ok := Value(math.NaN(), 100).(string); !ok || got != "NaN" {
+		t.Fatalf("NaN fallback unexpected: %#v", got)
+	}
+	if got, ok := Value(math.Inf(1), 100).(string); !ok || got != "+Inf" {
+		t.Fatalf("Inf fallback unexpected: %#v", got)
+	}
+	if got := Value(map[string]any(nil), 100); got != nil {
+		t.Fatalf("nil map expected nil, got %#v", got)
+	}
+	if got := Value([]any(nil), 100); got != nil {
+		t.Fatalf("nil slice expected nil, got %#v", got)
+	}
+	// Typed struct falls back to JSON normalization and redacts sensitive fields.
+	type sample struct {
+		Password string `json:"password"`
+		Status   string `json:"status"`
+	}
+	got, ok := Value(sample{Password: "hunter2", Status: "Running"}, 100).(map[string]any)
+	if !ok || got["password"] != Redacted || got["status"] != "Running" {
+		t.Fatalf("typed struct normalization failed: %#v", got)
+	}
+}
+
+func BenchmarkRedactTextPlain(b *testing.B) {
+	sample := "2026-12-17T22:41:02Z INFO server listening on :8080 namespace=kubix-test-alpha pod=orders-web ready=1/1"
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = Text(sample, 16000)
+	}
+}
+
+func BenchmarkRedactTextSecrets(b *testing.B) {
+	sample := "\x1b[31mERROR\x1b[0m db connect failed password=\"super secret\" token=abc123 Authorization: Bearer aaa.bbb.ccc uri=postgresql://alice:pass@db:5432/app jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJldmFuIn0.signature"
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = Text(sample, 16000)
+	}
+}
+
+func BenchmarkRedactValueMap(b *testing.B) {
+	payload := map[string]any{
+		"name":       "payments-multi-6d4b9475c5-77rcg",
+		"namespace":  "kubix-test-alpha",
+		"status":     "CrashLoopBackOff",
+		"created_at": "2026-12-17T22:10:00Z",
+		"containers": []any{
+			map[string]any{"name": "api", "kind": "regular", "image": "busybox:1.37", "ready": true, "restart_count": 0},
+			map[string]any{"name": "metrics-sidecar", "kind": "regular", "image": "busybox:1.37", "ready": false, "restart_count": 14, "state": map[string]any{"waiting": map[string]any{"reason": "CrashLoopBackOff"}}},
+		},
+		"conditions": []any{
+			map[string]any{"type": "Initialized", "status": "True", "reason": "", "message": ""},
+			map[string]any{"type": "Ready", "status": "False", "reason": "ContainersNotReady", "message": "containers with unready status: [metrics-sidecar]"},
+		},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = Value(payload, 16000)
 	}
 }

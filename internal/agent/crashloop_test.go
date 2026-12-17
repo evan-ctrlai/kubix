@@ -331,3 +331,18 @@ func TestInvestigationNarrativeCannotCreateEvidenceAnchors(t *testing.T) {
 		t.Fatal("narrative escaping failed or changed the immutable log capture")
 	}
 }
+
+func BenchmarkCrashLoopIndexAndEncode(b *testing.B) {
+	base := demo.New().CollectCrashLoop(context.Background(), core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "checkout-7d9b6-x2k9p"}, "", nil)
+	if base == nil || len(base.Observations) < 6 {
+		b.Fatalf("expected populated demo capture, got %+v", base)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		inv := base.Clone()
+		addFocusedCitations(inv)
+		_, _ = encodeInvestigation(inv)
+		_ = deterministicInvestigation(inv)
+	}
+}
