@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,7 +30,7 @@ var (
 )
 
 func (m *Model) renderConversation(bottom bool) {
-	intro := "## What are you looking for?\n\nTry **Find unhealthy pods**, **Show checkout deployments**, or **Why is this pod restarting?**\n\nDiscover resources through the conversation, then inspect details and logs on the right. Select a resource to give your next question context."
+	intro := "## Scoped diagnosis\n\nAsk about the selected workload—e.g. **Find unhealthy pods** or **Why is this pod restarting?**\n\nPress **i** on a pod for captured evidence, or **a** to collapse this drawer."
 	chunks := []string{m.renderMarkdown(intro)}
 	m.citationAnchors = nil
 	lineOffset := strings.Count(chunks[0], "\n") + 1
@@ -90,12 +91,14 @@ func (m *Model) View() string {
 		lines = append(lines, strings.Repeat(" ", m.width))
 	}
 	if m.help {
-		help := "EXPLORE WITH KUBIX\n\nAsk a question to discover resources. Follow-ups include the selected resource.\n\n/             Focus the question field\nEsc           Focus resources\nTab           Next pane (question, resources, logs, conversation)\n↑ / ↓ / j / k Select a resource or scroll the focused pane\ni             Investigate the selected pod and its logs\ne             Choose captured evidence from an earlier answer\nEnter / d     Live resource details\nl / p         Live current / previous pod logs\nc             Select / cycle pod containers\nK             Cycle resource kinds and AI discoveries\nCtrl+K        Choose context and namespace scope\nCtrl+N        Switch namespace scope (or all namespaces)\n[ / ]         Previous / next bounded resource page\nCtrl+R        Refresh the displayed resources\n? / Esc       Close this help\nCtrl+Q        Quit\n\nClick a citation such as [E1] to inspect its original captured data.\nCaptured evidence stays fixed; d/l/p opens live data for the selected row.\nThe mouse wheel scrolls the pane under the pointer."
+		help := "EXPLORE WITH KUBIX\n\nBrowse cluster resources full-width, inspect live details and logs below, and open the AI drawer when you want a scoped diagnosis.\n\n↑ / ↓ / j / k Select a resource or scroll the focused pane\nEnter / d     Live resource details\nl / p         Live current / previous pod logs\nc             Select / cycle pod containers\nK             Cycle resource kinds and AI discoveries\n[ / ]         Previous / next bounded resource page\nCtrl+R        Refresh the displayed resources\nCtrl+K        Choose context and namespace scope\nCtrl+N        Switch namespace scope (or all namespaces)\na             Toggle the right-side AI drawer\n/             Open AI drawer and focus the question field\ni             Investigate the selected pod and capture evidence\ne             Choose captured evidence from an earlier answer\nEsc           Focus resources\nTab           Next pane (resources, inspector, and AI drawer when open)\n? / Esc       Close this help\nCtrl+Q        Quit\n\nClick a citation such as [E1] to inspect its original captured data.\nCaptured evidence stays fixed; d/l/p opens live data for the selected row.\nThe mouse wheel scrolls the pane under the pointer."
 		lines = append(lines, " "+strings.ReplaceAll(frame(pad(ansi.Hardwrap(help, m.width-8, true), m.width-4), m.width-2, m.bodyHeight, true), "\n", "\n ")+" ")
 	} else {
-		left := m.conversationPanel()
-		right := m.resourcesPanel() + "\n" + strings.Repeat(" ", m.rightWidth) + "\n" + m.inspectorPanel()
-		body := lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+		mainCol := m.resourcesPanel() + "\n" + strings.Repeat(" ", m.mainWidth) + "\n" + m.inspectorPanel()
+		body := mainCol
+		if m.drawerOpen {
+			body = lipgloss.JoinHorizontal(lipgloss.Top, mainCol, " ", m.conversationPanel())
+		}
 		for _, line := range strings.Split(body, "\n") {
 			lines = append(lines, " "+line+" ")
 		}
@@ -147,15 +150,33 @@ func (m *Model) header() []string {
 }
 
 func (m *Model) conversationPanel() string {
-	w := m.leftWidth - 2
-	parts := []string{pad(cyanStyle.Render("ASK YOUR CLUSTER"), w), "", pad(viewportWithScrollbar(m.conversation), w), pad(mutedStyle.Render(oneLine(m.activity, 250)), w), ""}
+	w := m.drawerWidth - 2
+	title := cyanStyle.Render("AI · DIAGNOSE")
+	if w-2 >= 24 {
+		title = alignEnds(title, mutedStyle.Render("a close"), w-2)
+	}
+	scope := "Scope: all namespaces"
+	if ns := m.backend.Namespace(); ns != "" {
+		scope = "Scope: ns/" + ns
+	}
+	if m.selected != nil {
+		scope = "Scope: " + m.selected.Kind + "/" + m.selected.Name
+	}
+	parts := []string{
+		pad(title, w),
+		pad(limeStyle.Render(oneLine(scope, max(10, w-2))), w),
+		"",
+		pad(viewportWithScrollbar(m.conversation), w),
+		pad(mutedStyle.Render(oneLine(m.activity, 250)), w),
+		"",
+	}
 	edge := lipgloss.Color("#36516b")
 	if m.focus == promptPane {
 		edge = cyan
 	}
 	box := panel(" "+m.prompt.View(), m.layout.prompt.w, 3, edge, inputBG)
 	parts = append(parts, pad(box, w), "")
-	return frame(strings.Join(parts, "\n"), m.leftWidth, m.bodyHeight, m.focus == conversationPane)
+	return frame(strings.Join(parts, "\n"), m.drawerWidth, m.bodyHeight, m.focus == conversationPane)
 }
 
 func kindLabel(kind string) string {
@@ -178,7 +199,7 @@ func kindLabel(kind string) string {
 }
 
 func (m *Model) resourcesPanel() string {
-	w := m.rightWidth - 2
+	w := m.mainWidth - 2
 	title := "RESOURCES"
 	if m.kind == "discovered" {
 		title = "DISCOVERED"
@@ -188,52 +209,71 @@ func (m *Model) resourcesPanel() string {
 	if m.layout.roomy {
 		toolbar = strings.Repeat(" ", w) + "\n" + toolbar + "\n" + strings.Repeat(" ", w)
 	}
-	content := toolbar + "\n" + m.resourceTable() + "\n" + pad(mutedStyle.Render(m.listNotice), w)
-	return frame(content, m.rightWidth, m.resourceHeight, m.focus == resourcesPane)
+	notice := m.listNotice
+	if !m.drawerOpen && m.asking {
+		notice = m.activity
+	}
+	content := toolbar + "\n" + m.resourceTable() + "\n" + pad(mutedStyle.Render(notice), w)
+	return frame(content, m.mainWidth, m.resourceHeight, m.focus == resourcesPane)
 }
 
 func (m *Model) resourceTable() string {
-	columns := m.table.Columns()
+	specs := m.columns
+	if len(specs) == 0 {
+		specs = resourceColumns(m.layout.resourceRows.w)
+	}
 	rowText := func(cells []string) string {
 		var out strings.Builder
-		for i, col := range columns {
-			out.WriteString(" " + fitLine(ansi.Truncate(cells[i], col.Width, "…"), col.Width) + " ")
+		for i, col := range specs {
+			out.WriteString(" " + fitLine(ansi.Truncate(cells[i], col.width, "…"), col.width) + " ")
 		}
 		return fitLine(out.String(), m.layout.resourceRows.w)
 	}
-	headings := make([]string, len(columns))
-	for i, col := range columns {
-		headings[i] = col.Title
+	headings := make([]string, len(specs))
+	for i, col := range specs {
+		headings[i] = col.title
 	}
 	lines := []string{lipgloss.NewStyle().Foreground(lipgloss.Color("#9eb4c9")).Background(lipgloss.Color("#14283d")).Bold(true).Render(rowText(headings))}
+	now := time.Now().UTC()
 	for i := 0; i < m.layout.resourceRows.h; i++ {
 		index := m.tableTop + i
 		bg := tableBG
 		if index%2 == 1 {
 			bg = lipgloss.Color("#0f1c2c")
 		}
-		style := lipgloss.NewStyle().Foreground(textColor).Background(bg)
-		text := strings.Repeat(" ", m.layout.resourceRows.w)
-		if index < len(m.resources) {
-			r := m.resources[index]
-			ns := r.Ref.Namespace
-			if ns == "" {
-				ns = "—"
-			}
-			text = rowText([]string{oneLine(r.Ref.Kind, 80), oneLine(ns, 80), oneLine(r.Ref.Name, 253), oneLine(r.Status, 100)})
-			if index == m.cursor {
-				style = style.Foreground(lipgloss.Color("#e8fbff")).Background(selectedBG).Bold(true)
-			}
-		} else {
-			style = style.Background(tableBG)
+		if index >= len(m.resources) {
+			lines = append(lines, lipgloss.NewStyle().Foreground(textColor).Background(tableBG).Render(strings.Repeat(" ", m.layout.resourceRows.w)))
+			continue
 		}
-		lines = append(lines, style.Render(text))
+		r := m.resources[index]
+		cells := resourceRowCells(r, specs, now)
+		if index == m.cursor {
+			style := lipgloss.NewStyle().Foreground(lipgloss.Color("#e8fbff")).Background(selectedBG).Bold(true)
+			lines = append(lines, style.Render(rowText(cells)))
+			continue
+		}
+		baseStyle := lipgloss.NewStyle().Foreground(textColor).Background(bg)
+		var out strings.Builder
+		used := 0
+		for cIdx, col := range specs {
+			cell := " " + fitLine(ansi.Truncate(cells[cIdx], col.width, "…"), col.width) + " "
+			used += col.width + 2
+			if col.id == "status" {
+				out.WriteString(lipgloss.NewStyle().Foreground(statusColor(r.Status)).Background(bg).Render(cell))
+			} else {
+				out.WriteString(baseStyle.Render(cell))
+			}
+		}
+		if padWidth := m.layout.resourceRows.w - used; padWidth > 0 {
+			out.WriteString(baseStyle.Render(strings.Repeat(" ", padWidth)))
+		}
+		lines = append(lines, out.String())
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m *Model) inspectorPanel() string {
-	w := m.rightWidth - 2
+	w := m.mainWidth - 2
 	selection := "Select a resource and press Enter"
 	namespace := ""
 	if m.selected != nil {
@@ -273,7 +313,7 @@ func (m *Model) inspectorPanel() string {
 		container = mutedStyle.Render("Snapshot fixed · d/l/p opens live selection · e evidence")
 	}
 	parts = append(parts, pad(container, w), pad(viewportWithScrollbar(m.inspector), w))
-	return frame(strings.Join(parts, "\n"), m.rightWidth, m.inspectorHeight, m.focus == inspectorPane)
+	return frame(strings.Join(parts, "\n"), m.mainWidth, m.inspectorHeight, m.focus == inspectorPane)
 }
 
 func viewportWithScrollbar(v viewport.Model) string {
@@ -298,12 +338,16 @@ func viewportWithScrollbar(v viewport.Model) string {
 }
 
 func (m *Model) footer() string {
-	items := [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"Ctrl+N", "Namespace"}, {"[ ]", "Pages"}, {"/", "Ask"}, {"i", "Investigate"}, {"e", "Evidence"}, {"Ctrl+R", "Refresh"}, {"?", "Help"}}
+	aiLabel := "AI"
+	if m.drawerOpen {
+		aiLabel = "Hide AI"
+	}
+	items := [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"Ctrl+N", "Namespace"}, {"[ ]", "Pages"}, {"a", aiLabel}, {"i", "Investigate"}, {"e", "Evidence"}, {"Ctrl+R", "Refresh"}, {"?", "Help"}}
 	if m.width < 120 {
-		items = [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"[ ]", "Pages"}, {"/", "Ask"}, {"i", "Investigate"}, {"e", "Evidence"}, {"Ctrl+R", "Refresh"}, {"?", "Help"}}
+		items = [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"a", aiLabel}, {"i", "Investigate"}, {"e", "Evidence"}, {"Ctrl+R", "Refresh"}, {"?", "Help"}}
 	}
 	if m.width < 110 {
-		items = [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"Ctrl+N", "NS"}, {"[ ]", "Pages"}, {"?", "Help"}}
+		items = [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"Ctrl+N", "NS"}, {"a", "AI"}, {"?", "Help"}}
 	}
 	var chunks []string
 	for _, item := range items {
@@ -465,7 +509,7 @@ func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 		if msg.Button == tea.MouseButtonWheelUp {
 			delta = -3
 		}
-		if l.left.contains(msg.X, msg.Y) {
+		if m.drawerOpen && l.drawer.contains(msg.X, msg.Y) {
 			m.setFocus(conversationPane)
 			if delta < 0 {
 				m.conversation.ScrollUp(-delta)
@@ -488,10 +532,10 @@ func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress {
 		return nil
 	}
-	if l.prompt.contains(msg.X, msg.Y) {
+	if m.drawerOpen && l.prompt.contains(msg.X, msg.Y) {
 		return m.setFocus(promptPane)
 	}
-	if l.left.contains(msg.X, msg.Y) {
+	if m.drawerOpen && l.drawer.contains(msg.X, msg.Y) {
 		if m.clickCitation(msg.X, msg.Y) {
 			return nil
 		}

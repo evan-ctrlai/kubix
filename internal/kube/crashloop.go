@@ -376,9 +376,22 @@ func failingContainer(pod *corev1.Pod, selected string) (string, string) {
 	}
 	states := append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...)
 	crashing := []string{}
+	terminatedOrError := []string{}
+	restarting := []string{}
 	for _, item := range states {
-		if names[item.Name] && item.State.Waiting != nil && item.State.Waiting.Reason == "CrashLoopBackOff" {
+		if !names[item.Name] {
+			continue
+		}
+		if item.State.Waiting != nil && item.State.Waiting.Reason == "CrashLoopBackOff" {
 			crashing = append(crashing, item.Name)
+			continue
+		}
+		if isActiveFailureState(item.State) {
+			terminatedOrError = append(terminatedOrError, item.Name)
+			continue
+		}
+		if !item.Ready && item.RestartCount > 0 && item.LastTerminationState.Terminated != nil && item.LastTerminationState.Terminated.ExitCode != 0 {
+			restarting = append(restarting, item.Name)
 		}
 	}
 	if selected != "" {
@@ -398,7 +411,32 @@ func failingContainer(pod *corev1.Pod, selected string) (string, string) {
 	if len(crashing) > 1 {
 		return "", "Multiple containers are in CrashLoopBackOff; select one explicitly: " + strings.Join(crashing[:min(len(crashing), 20)], ", ")
 	}
+	if len(terminatedOrError) == 1 {
+		return terminatedOrError[0], "Selected container was in a failed/terminated state rather than CrashLoopBackOff at capture time"
+	}
+	if len(terminatedOrError) > 1 {
+		return "", "Multiple containers are in a failed/terminated state; select one explicitly: " + strings.Join(terminatedOrError[:min(len(terminatedOrError), 20)], ", ")
+	}
+	if len(restarting) == 1 {
+		return restarting[0], "Selected container was restarting after a non-zero exit (between CrashLoopBackOff intervals) at capture time"
+	}
+	if len(restarting) > 1 {
+		return "", "Multiple unready containers have recent non-zero restarts; select one explicitly: " + strings.Join(restarting[:min(len(restarting), 20)], ", ")
+	}
 	return "", "No container is currently in CrashLoopBackOff; choose a container explicitly if historical logs are needed"
+}
+
+func isActiveFailureState(state corev1.ContainerState) bool {
+	if state.Terminated != nil && state.Terminated.ExitCode != 0 {
+		return true
+	}
+	if state.Waiting != nil {
+		switch state.Waiting.Reason {
+		case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "OOMKilled":
+			return true
+		}
+	}
+	return false
 }
 
 func containerInstance(pod *corev1.Pod, name string) string {

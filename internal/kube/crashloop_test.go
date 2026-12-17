@@ -467,6 +467,50 @@ func TestFailingContainerChoosesActualCrashAcrossRegularAndInitContainers(t *tes
 	}
 }
 
+func TestFailingContainerCatchesMidRestartAndTerminatedContainers(t *testing.T) {
+	started := metav1.NewTime(time.Date(2026, 12, 17, 17, 40, 0, 0, time.UTC))
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "payments-multi", Namespace: "apps", UID: "uid-multi"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{Name: "api", Image: "busybox"},
+				{Name: "metrics-sidecar", Image: "busybox"},
+			},
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "api", Ready: true, RestartCount: 0, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}},
+				{
+					Name: "metrics-sidecar", Ready: false, RestartCount: 11,
+					State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}},
+				},
+			},
+		},
+	}
+	// Mid-restart window (Running, Ready=false, RestartCount>0, non-zero last exit).
+	if selected, note := failingContainer(pod, ""); selected != "metrics-sidecar" || note == "" {
+		t.Fatalf("mid-restart container not selected: selected=%q note=%q", selected, note)
+	}
+	// Actively Terminated with non-zero exit code.
+	pod.Status.ContainerStatuses[1].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}}
+	if selected, note := failingContainer(pod, ""); selected != "metrics-sidecar" || note == "" {
+		t.Fatalf("terminated non-zero container not selected: selected=%q note=%q", selected, note)
+	}
+	// Two failing containers remain ambiguous and refuse to guess.
+	pod.Status.ContainerStatuses[0].Ready = false
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}
+	if selected, note := failingContainer(pod, ""); selected != "" || !strings.Contains(note, "Multiple") {
+		t.Fatalf("ambiguous failing containers should not auto-select: selected=%q note=%q", selected, note)
+	}
+	// Fully healthy pod with zero restarts still requires explicit selection.
+	pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "api", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}
+	pod.Status.ContainerStatuses[1] = corev1.ContainerStatus{Name: "metrics-sidecar", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}
+	if selected, note := failingContainer(pod, ""); selected != "" || note == "" {
+		t.Fatalf("healthy pod auto-selected a container: selected=%q note=%q", selected, note)
+	}
+}
+
 func TestCrashLoopCancellationBudgetAndReadDeadlines(t *testing.T) {
 	api := fake.NewClientset()
 	b := NewWithClient(api, "test", "apps")

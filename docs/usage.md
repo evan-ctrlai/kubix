@@ -143,18 +143,19 @@ the conversation and resource names more room.
 
 | Key | Action |
 | --- | --- |
-| `Esc` | Focus the resource table |
-| `Tab` / `Shift+Tab` | Cycle question, resources, inspector, and conversation panes |
 | `↑` / `↓` / `j` / `k` | Select a resource or scroll the focused pane |
-| `Enter` | Inspect the selected resource |
-| `d` | Show resource detail |
+| `Enter` / `d` | Show live resource detail |
 | `l` | Read selected pod logs |
 | `p` | Read the selected pod's previous container logs |
+| `c` | Cycle containers in the selected pod |
+| `K` | Cycle resource kinds and AI discoveries |
+| `[` / `]` | Previous / next bounded resource page |
+| `a` | Toggle the collapsible right-side AI drawer |
+| `/` | Open AI drawer and focus the question input |
 | `i` | Investigate the selected pod's CrashLoop and capture its evidence |
 | `e` | Choose captured evidence from current or earlier answers |
-| `K` | Cycle resource kinds and AI discoveries |
-| `c` | Cycle containers in the selected pod |
-| `/` | Focus the question input |
+| `Esc` | Focus the resource table |
+| `Tab` / `Shift+Tab` | Cycle resources, inspector, and (when open) AI drawer panes |
 | `Ctrl+K` | Choose context and namespace scope |
 | `Ctrl+N` | Switch namespace scope (or all namespaces) |
 | `Ctrl+R` | Refresh resources |
