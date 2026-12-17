@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
@@ -14,20 +15,97 @@ import (
 )
 
 var (
-	background = lipgloss.Color("#08111e")
-	headerBG   = lipgloss.Color("#102033")
-	textColor  = lipgloss.Color("#d8e3f0")
-	muted      = lipgloss.Color("#95acc3")
-	cyan       = lipgloss.Color("#67e8f9")
-	lime       = lipgloss.Color("#b6ed78")
-	border     = lipgloss.Color("#25425b")
-	tableBG    = lipgloss.Color("#0b1726")
-	selectedBG = lipgloss.Color("#1e4b60")
-	inputBG    = lipgloss.Color("#0e1a29")
-	cyanStyle  = lipgloss.NewStyle().Foreground(cyan).Bold(true)
-	limeStyle  = lipgloss.NewStyle().Foreground(lime)
-	mutedStyle = lipgloss.NewStyle().Foreground(muted)
+	background  = lipgloss.Color("#08111e")
+	headerBG    = lipgloss.Color("#102033")
+	textColor   = lipgloss.Color("#d8e3f0")
+	muted       = lipgloss.Color("#95acc3")
+	cyan        = lipgloss.Color("#67e8f9")
+	lime        = lipgloss.Color("#b6ed78")
+	border      = lipgloss.Color("#25425b")
+	promptEdge  = lipgloss.Color("#36516b")
+	tableBG     = lipgloss.Color("#0b1726")
+	tableBGAlt  = lipgloss.Color("#0f1c2c")
+	selectedBG  = lipgloss.Color("#1e4b60")
+	inputBG     = lipgloss.Color("#0e1a29")
+	statusRed   = lipgloss.Color("#f87171")
+	statusAmber = lipgloss.Color("#e3b66c")
+
+	cyanStyle             = lipgloss.NewStyle().Foreground(cyan).Bold(true)
+	limeStyle             = lipgloss.NewStyle().Foreground(lime)
+	mutedStyle            = lipgloss.NewStyle().Foreground(muted)
+	questionBarStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#6f9c49"))
+	demoBannerStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("#e4ea89")).Background(lipgloss.Color("#31331a"))
+	tableHeaderStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#9eb4c9")).Background(lipgloss.Color("#14283d")).Bold(true)
+	tableEmptyRowStyle    = lipgloss.NewStyle().Foreground(textColor).Background(tableBG)
+	tableSelectedRowStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#e8fbff")).Background(selectedBG).Bold(true)
+	tableRowEvenStyle     = lipgloss.NewStyle().Foreground(textColor).Background(tableBG)
+	tableRowOddStyle      = lipgloss.NewStyle().Foreground(textColor).Background(tableBGAlt)
+	statusEvenStyles      = map[lipgloss.Color]lipgloss.Style{
+		statusRed:   lipgloss.NewStyle().Foreground(statusRed).Background(tableBG),
+		statusAmber: lipgloss.NewStyle().Foreground(statusAmber).Background(tableBG),
+		lime:        lipgloss.NewStyle().Foreground(lime).Background(tableBG),
+		textColor:   tableRowEvenStyle,
+	}
+	statusOddStyles = map[lipgloss.Color]lipgloss.Style{
+		statusRed:   lipgloss.NewStyle().Foreground(statusRed).Background(tableBGAlt),
+		statusAmber: lipgloss.NewStyle().Foreground(statusAmber).Background(tableBGAlt),
+		lime:        lipgloss.NewStyle().Foreground(lime).Background(tableBGAlt),
+		textColor:   tableRowOddStyle,
+	}
+	buttonActiveStyle     = lipgloss.NewStyle().Foreground(cyan).Background(selectedBG).Bold(true)
+	buttonInactiveStyle   = lipgloss.NewStyle().Foreground(textColor).Background(headerBG)
+	scrollTrackStyle      = lipgloss.NewStyle().Foreground(border)
+	scrollThumbStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#365b73"))
+	footerKeyStyle        = lipgloss.NewStyle().Foreground(statusAmber).Bold(true)
+	kindMenuRowStyle      = lipgloss.NewStyle().Foreground(textColor).Background(headerBG)
+	kindMenuSelectedStyle = lipgloss.NewStyle().Foreground(cyan).Background(selectedBG).Bold(true)
+	edgeBorderStyle       = lipgloss.NewStyle().Foreground(border)
+	edgeCyanStyle         = lipgloss.NewStyle().Foreground(cyan)
+	edgePromptStyle       = lipgloss.NewStyle().Foreground(promptEdge)
+
+	spaces256 = strings.Repeat(" ", 256)
+	dashes256 = strings.Repeat("─", 256)
+
+	paintBaseCache sync.Map // map[paintBaseKey]string
 )
+
+type paintBaseKey struct {
+	profile termenv.Profile
+	bg      lipgloss.Color
+}
+
+func spaces(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n <= len(spaces256) {
+		return spaces256[:n]
+	}
+	return strings.Repeat(" ", n)
+}
+
+func dashes(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n <= 256 {
+		return dashes256[:n*len("─")]
+	}
+	return strings.Repeat("─", n)
+}
+
+func edgeStyle(c lipgloss.Color) lipgloss.Style {
+	switch c {
+	case border:
+		return edgeBorderStyle
+	case cyan:
+		return edgeCyanStyle
+	case promptEdge:
+		return edgePromptStyle
+	default:
+		return lipgloss.NewStyle().Foreground(c)
+	}
+}
 
 func (m *Model) renderConversation(bottom bool) {
 	intro := "## Scoped diagnosis\n\nAsk about the selected workload—e.g. **Find unhealthy pods** or **Why is this pod restarting?**\n\nPress **i** on a pod for captured evidence, or **a** to collapse this drawer."
@@ -39,7 +117,7 @@ func (m *Model) renderConversation(bottom bool) {
 		latestTurnY = lineOffset + 1
 		questionLines := strings.Split(ansi.Hardwrap(turn.question, max(1, m.conversation.Width-2), true), "\n")
 		for i, line := range questionLines {
-			questionLines[i] = lipgloss.NewStyle().Foreground(lipgloss.Color("#6f9c49")).Render("▌") + limeStyle.Render(" "+line)
+			questionLines[i] = questionBarStyle.Render("▌") + limeStyle.Render(" "+line)
 		}
 		question := strings.Join(questionLines, "\n")
 		lineOffset += strings.Count(question, "\n") + 3
@@ -49,6 +127,9 @@ func (m *Model) renderConversation(bottom bool) {
 		lineOffset += strings.Count(answer, "\n") + 1
 	}
 	m.conversation.SetContent(strings.Join(chunks, "\n\n"))
+	m.conversationWidth = m.conversation.Width
+	m.conversationProfile = lipgloss.ColorProfile()
+	m.conversationDirty = false
 	if bottom {
 		if len(m.turns) > 0 && m.turns[len(m.turns)-1].investigation != nil {
 			m.conversation.SetYOffset(latestTurnY)
@@ -76,6 +157,8 @@ func (m *Model) setDetail(text string) {
 func (m *Model) setFormattedDetail(text string) {
 	m.detailText = redact.Sanitize(text, 32000)
 	m.inspector.SetContent(ansi.Hardwrap(m.detailText, m.inspector.Width, true))
+	m.inspectorWrapWidth = m.inspector.Width
+	m.inspectorWrapped = true
 	m.inspector.GotoTop()
 }
 
@@ -144,7 +227,7 @@ func (m *Model) header() []string {
 		lines[i] = surface(line, m.width, headerBG)
 	}
 	if m.demo {
-		lines = append(lines, lipgloss.NewStyle().Foreground(lipgloss.Color("#e4ea89")).Background(lipgloss.Color("#31331a")).Render(center("DEMO · synthetic resources and logs · no cluster connection", m.width)))
+		lines = append(lines, demoBannerStyle.Render(center("DEMO · synthetic resources and logs · no cluster connection", m.width)))
 	}
 	return lines
 }
@@ -170,7 +253,7 @@ func (m *Model) conversationPanel() string {
 		pad(mutedStyle.Render(oneLine(m.activity, 250)), w),
 		"",
 	}
-	edge := lipgloss.Color("#36516b")
+	edge := promptEdge
 	if m.focus == promptPane {
 		edge = cyan
 	}
@@ -222,54 +305,109 @@ func (m *Model) resourceTable() string {
 	if len(specs) == 0 {
 		specs = resourceColumns(m.layout.resourceRows.w)
 	}
+	rowW := m.layout.resourceRows.w
 	rowText := func(cells []string) string {
 		var out strings.Builder
+		out.Grow(rowW)
 		for i, col := range specs {
-			out.WriteString(" " + fitLine(ansi.Truncate(cells[i], col.width, "…"), col.width) + " ")
+			out.WriteByte(' ')
+			out.WriteString(fitCell(cells[i], col.width))
+			out.WriteByte(' ')
 		}
-		return fitLine(out.String(), m.layout.resourceRows.w)
+		return fitLine(out.String(), rowW)
 	}
 	headings := make([]string, len(specs))
 	for i, col := range specs {
 		headings[i] = col.title
 	}
-	lines := []string{lipgloss.NewStyle().Foreground(lipgloss.Color("#9eb4c9")).Background(lipgloss.Color("#14283d")).Bold(true).Render(rowText(headings))}
+	lines := make([]string, 0, m.layout.resourceRows.h+1)
+	lines = append(lines, tableHeaderStyle.Render(rowText(headings)))
 	now := time.Now().UTC()
+	var emptyRow string
 	for i := 0; i < m.layout.resourceRows.h; i++ {
 		index := m.tableTop + i
-		bg := tableBG
-		if index%2 == 1 {
-			bg = lipgloss.Color("#0f1c2c")
-		}
 		if index >= len(m.resources) {
-			lines = append(lines, lipgloss.NewStyle().Foreground(textColor).Background(tableBG).Render(strings.Repeat(" ", m.layout.resourceRows.w)))
+			if emptyRow == "" {
+				emptyRow = tableEmptyRowStyle.Render(spaces(rowW))
+			}
+			lines = append(lines, emptyRow)
 			continue
 		}
 		r := m.resources[index]
 		cells := resourceRowCells(r, specs, now)
 		if index == m.cursor {
-			style := lipgloss.NewStyle().Foreground(lipgloss.Color("#e8fbff")).Background(selectedBG).Bold(true)
-			lines = append(lines, style.Render(rowText(cells)))
+			lines = append(lines, tableSelectedRowStyle.Render(rowText(cells)))
 			continue
 		}
-		baseStyle := lipgloss.NewStyle().Foreground(textColor).Background(bg)
+		odd := index%2 == 1
+		baseStyle := tableRowEvenStyle
+		statusStyles := statusEvenStyles
+		if odd {
+			baseStyle = tableRowOddStyle
+			statusStyles = statusOddStyles
+		}
 		var out strings.Builder
+		var span strings.Builder
 		used := 0
-		for cIdx, col := range specs {
-			cell := " " + fitLine(ansi.Truncate(cells[cIdx], col.width, "…"), col.width) + " "
-			used += col.width + 2
-			if col.id == "status" {
-				out.WriteString(lipgloss.NewStyle().Foreground(statusColor(r.Status)).Background(bg).Render(cell))
-			} else {
-				out.WriteString(baseStyle.Render(cell))
+		flushSpan := func() {
+			if span.Len() > 0 {
+				out.WriteString(baseStyle.Render(span.String()))
+				span.Reset()
 			}
 		}
-		if padWidth := m.layout.resourceRows.w - used; padWidth > 0 {
-			out.WriteString(baseStyle.Render(strings.Repeat(" ", padWidth)))
+		for cIdx, col := range specs {
+			cell := fitCell(cells[cIdx], col.width)
+			used += col.width + 2
+			if col.id == "status" {
+				sc := statusColor(r.Status)
+				if sc == textColor {
+					span.WriteByte(' ')
+					span.WriteString(cell)
+					span.WriteByte(' ')
+				} else {
+					flushSpan()
+					st, ok := statusStyles[sc]
+					if !ok {
+						bg := tableBG
+						if odd {
+							bg = tableBGAlt
+						}
+						st = lipgloss.NewStyle().Foreground(sc).Background(bg)
+					}
+					out.WriteString(st.Render(" " + cell + " "))
+				}
+			} else {
+				span.WriteByte(' ')
+				span.WriteString(cell)
+				span.WriteByte(' ')
+			}
 		}
+		if padWidth := rowW - used; padWidth > 0 {
+			span.WriteString(spaces(padWidth))
+		}
+		flushSpan()
 		lines = append(lines, out.String())
 	}
 	return strings.Join(lines, "\n")
+}
+
+func fitCell(text string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if isPlainASCII(text) {
+		if len(text) == width {
+			return text
+		}
+		if len(text) < width {
+			return text + spaces(width-len(text))
+		}
+		if width == 1 {
+			return "…"
+		}
+		return text[:width-1] + "…"
+	}
+	return fitLine(ansi.Truncate(text, width, "…"), width)
 }
 
 func (m *Model) inspectorPanel() string {
@@ -290,19 +428,22 @@ func (m *Model) inspectorPanel() string {
 	if m.layout.selectionHeight == 2 {
 		parts = append(parts, pad(mutedStyle.Render(namespace), w))
 	}
-	labels := []string{"Details", "Logs", "Previous"}
-	modes := []string{"details", "logs", "previous"}
-	buttons := make([]string, 3)
+	labels := [3]string{"Details", "Logs", "Previous"}
+	modes := [3]string{"details", "logs", "previous"}
+	var buttons [3]string
 	for i, label := range labels {
-		bg, fg := headerBG, textColor
+		st := buttonInactiveStyle
 		if m.inspectorMode == modes[i] {
-			bg, fg = selectedBG, cyan
+			st = buttonActiveStyle
 		}
-		rows := []string{center(label, m.layout.buttons[i].w)}
+		bw := m.layout.buttons[i].w
+		row := center(label, bw)
 		if m.layout.buttonHeight == 3 {
-			rows = []string{strings.Repeat(" ", m.layout.buttons[i].w), rows[0], strings.Repeat(" ", m.layout.buttons[i].w)}
+			blank := spaces(bw)
+			buttons[i] = st.Render(blank + "\n" + row + "\n" + blank)
+		} else {
+			buttons[i] = st.Render(row)
 		}
-		buttons[i] = lipgloss.NewStyle().Foreground(fg).Background(bg).Bold(m.inspectorMode == modes[i]).Render(strings.Join(rows, "\n"))
 	}
 	parts = append(parts, pad(lipgloss.JoinHorizontal(lipgloss.Top, buttons[0], " ", buttons[1], " ", buttons[2]), w))
 	container := ""
@@ -320,21 +461,31 @@ func viewportWithScrollbar(v viewport.Model) string {
 	lines := strings.Split(v.View(), "\n")
 	total := v.TotalLineCount()
 	thumb, top := v.Height, 0
-	if total > v.Height {
+	var trackBar, thumbBar string
+	showBar := total > v.Height
+	if showBar {
 		thumb = max(1, v.Height*v.Height/total)
 		top = min(v.Height-thumb, v.YOffset*(v.Height-thumb)/max(1, total-v.Height))
+		trackBar = scrollTrackStyle.Render("│")
+		thumbBar = scrollThumbStyle.Render("┃")
 	}
+	var out strings.Builder
+	out.Grow(len(lines) * (v.Width + 16))
 	for i, line := range lines {
-		bar := " "
-		if total > v.Height {
-			bar = lipgloss.NewStyle().Foreground(border).Render("│")
-			if i >= top && i < top+thumb {
-				bar = lipgloss.NewStyle().Foreground(lipgloss.Color("#365b73")).Render("┃")
-			}
+		if i > 0 {
+			out.WriteByte('\n')
 		}
-		lines[i] = fitLine(line, v.Width) + " " + bar
+		out.WriteString(fitLine(line, v.Width))
+		out.WriteByte(' ')
+		if !showBar {
+			out.WriteByte(' ')
+		} else if i >= top && i < top+thumb {
+			out.WriteString(thumbBar)
+		} else {
+			out.WriteString(trackBar)
+		}
 	}
-	return strings.Join(lines, "\n")
+	return out.String()
 }
 
 func (m *Model) footer() string {
@@ -349,11 +500,17 @@ func (m *Model) footer() string {
 	if m.width < 110 {
 		items = [][2]string{{"Ctrl+Q", "Quit"}, {"Ctrl+K", "Context"}, {"Ctrl+N", "NS"}, {"a", "AI"}, {"?", "Help"}}
 	}
-	var chunks []string
-	for _, item := range items {
-		chunks = append(chunks, lipgloss.NewStyle().Foreground(lipgloss.Color("#e3b66c")).Bold(true).Render(item[0])+" "+mutedStyle.Render(item[1]))
+	var out strings.Builder
+	out.WriteByte(' ')
+	for i, item := range items {
+		if i > 0 {
+			out.WriteString("  ")
+		}
+		out.WriteString(footerKeyStyle.Render(item[0]))
+		out.WriteByte(' ')
+		out.WriteString(mutedStyle.Render(item[1]))
 	}
-	return surface(" "+strings.Join(chunks, "  "), m.width, headerBG)
+	return surface(out.String(), m.width, headerBG)
 }
 
 func frame(content string, width, height int, focused bool) string {
@@ -365,31 +522,77 @@ func frame(content string, width, height int, focused bool) string {
 }
 
 func panel(content string, width, height int, edgeColor, bg lipgloss.Color) string {
-	edge := lipgloss.NewStyle().Foreground(edgeColor)
+	edge := edgeStyle(edgeColor)
 	inner := max(0, width-2)
-	lines := []string{edge.Render("╭" + strings.Repeat("─", inner) + "╮")}
-	contentLines := strings.Split(content, "\n")
-	for i := 0; i < max(0, height-2); i++ {
-		line := ""
-		if i < len(contentLines) {
-			line = contentLines[i]
+	bodyRows := max(0, height-2)
+	vEdge := edge.Render("│")
+	dashLine := dashes(inner)
+	var out strings.Builder
+	out.Grow(max(0, height) * (width + 24))
+	out.WriteString(edge.Render("╭" + dashLine + "╮"))
+	rem := content
+	hasRem := true
+	for i := 0; i < bodyRows; i++ {
+		var line string
+		if hasRem {
+			if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+				line = rem[:nl]
+				rem = rem[nl+1:]
+			} else {
+				line = rem
+				hasRem = false
+			}
 		}
-		lines = append(lines, edge.Render("│")+fitLine(line, inner)+edge.Render("│"))
+		out.WriteByte('\n')
+		out.WriteString(vEdge)
+		out.WriteString(fitLine(line, inner))
+		out.WriteString(vEdge)
 	}
-	lines = append(lines, edge.Render("╰"+strings.Repeat("─", inner)+"╯"))
-	return paint(strings.Join(lines, "\n"), bg)
+	out.WriteByte('\n')
+	out.WriteString(edge.Render("╰" + dashLine + "╯"))
+	return paint(out.String(), bg)
 }
 
 func pad(content string, width int) string {
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		lines[i] = " " + fitLine(line, max(0, width-2)) + " "
+	inner := max(0, width-2)
+	if strings.IndexByte(content, '\n') < 0 {
+		return " " + fitLine(content, inner) + " "
 	}
-	return strings.Join(lines, "\n")
+	var out strings.Builder
+	out.Grow(len(content) + 32)
+	rem := content
+	for {
+		nl := strings.IndexByte(rem, '\n')
+		var line string
+		if nl < 0 {
+			line = rem
+		} else {
+			line = rem[:nl]
+		}
+		out.WriteByte(' ')
+		out.WriteString(fitLine(line, inner))
+		out.WriteByte(' ')
+		if nl < 0 {
+			break
+		}
+		out.WriteByte('\n')
+		rem = rem[nl+1:]
+	}
+	return out.String()
 }
 
 func surface(text string, width int, bg lipgloss.Color) string {
 	return paint(fitLine(text, width), bg)
+}
+
+func paintBase(profile termenv.Profile, bg lipgloss.Color) string {
+	key := paintBaseKey{profile: profile, bg: bg}
+	if cached, ok := paintBaseCache.Load(key); ok {
+		return cached.(string)
+	}
+	base := "\x1b[" + profile.Convert(termenv.RGBColor(textColor)).Sequence(false) + ";" + profile.Convert(termenv.RGBColor(bg)).Sequence(true) + "m"
+	paintBaseCache.Store(key, base)
+	return base
 }
 
 // Nested Lip Gloss styles reset terminal colors when they close. Restore the
@@ -400,45 +603,140 @@ func paint(content string, bg lipgloss.Color) string {
 	if profile == termenv.Ascii {
 		return content
 	}
-	base := "\x1b[" + profile.Convert(termenv.RGBColor(textColor)).Sequence(false) + ";" + profile.Convert(termenv.RGBColor(bg)).Sequence(true) + "m"
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		line = strings.ReplaceAll(line, "\x1b[0m", "\x1b[0m"+base)
-		line = strings.ReplaceAll(line, "\x1b[m", "\x1b[m"+base)
-		lines[i] = base + line + "\x1b[0m"
+	base := paintBase(profile, bg)
+	var out strings.Builder
+	out.Grow(len(content) + (strings.Count(content, "\n")+1)*(len(base)+4) + 64)
+	rem := content
+	for {
+		nl := strings.IndexByte(rem, '\n')
+		var line string
+		if nl < 0 {
+			line = rem
+		} else {
+			line = rem[:nl]
+		}
+		out.WriteString(base)
+		if strings.IndexByte(line, '\x1b') >= 0 {
+			writePaintedLine(&out, line, base)
+		} else {
+			out.WriteString(line)
+		}
+		out.WriteString("\x1b[0m")
+		if nl < 0 {
+			break
+		}
+		out.WriteByte('\n')
+		rem = rem[nl+1:]
 	}
-	return strings.Join(lines, "\n")
+	return out.String()
+}
+
+func writePaintedLine(out *strings.Builder, line, base string) {
+	pos := 0
+	for pos < len(line) {
+		esc := strings.IndexByte(line[pos:], '\x1b')
+		if esc < 0 {
+			out.WriteString(line[pos:])
+			return
+		}
+		idx := pos + esc
+		out.WriteString(line[pos:idx])
+		if strings.HasPrefix(line[idx:], "\x1b[0m") {
+			out.WriteString("\x1b[0m")
+			out.WriteString(base)
+			pos = idx + 4
+		} else if strings.HasPrefix(line[idx:], "\x1b[m") {
+			out.WriteString("\x1b[m")
+			out.WriteString(base)
+			pos = idx + 3
+		} else {
+			out.WriteByte('\x1b')
+			pos = idx + 1
+		}
+	}
+}
+
+func isPlainASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func center(text string, width int) string {
+	if isPlainASCII(text) {
+		if len(text) >= width {
+			return text[:max(0, width)]
+		}
+		left := (width - len(text)) / 2
+		return spaces(left) + text + spaces(width-left-len(text))
+	}
 	text = ansi.Truncate(text, width, "")
-	return fitLine(strings.Repeat(" ", max(0, (width-lipgloss.Width(text))/2))+text, width)
+	return fitLine(spaces(max(0, (width-ansi.StringWidth(text))/2))+text, width)
 }
 
 func alignEnds(left, right string, width int) string {
-	left = ansi.Truncate(left, max(0, width-lipgloss.Width(right)-1), "…")
-	return left + strings.Repeat(" ", max(1, width-lipgloss.Width(left)-lipgloss.Width(right))) + right
+	rw := ansi.StringWidth(right)
+	left = ansi.Truncate(left, max(0, width-rw-1), "…")
+	lw := ansi.StringWidth(left)
+	return left + spaces(max(1, width-lw-rw)) + right
 }
 
 func fitLine(line string, width int) string {
 	if width <= 0 {
 		return ""
 	}
+	if isPlainASCII(line) {
+		if len(line) == width {
+			return line
+		}
+		if len(line) > width {
+			return line[:width]
+		}
+		return line + spaces(width-len(line))
+	}
+	w := ansi.StringWidth(line)
+	if w == width {
+		return line
+	}
+	if w < width {
+		return line + spaces(width-w)
+	}
 	line = ansi.Truncate(line, width, "")
-	return line + strings.Repeat(" ", max(0, width-lipgloss.Width(line)))
+	if w2 := ansi.StringWidth(line); w2 < width {
+		return line + spaces(width-w2)
+	}
+	return line
 }
 
 func fitBlock(content string, width, height int) string {
-	lines := strings.Split(content, "\n")
-	result := make([]string, max(0, height))
-	for i := range result {
-		if i < len(lines) {
-			result[i] = fitLine(lines[i], width)
+	if height <= 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(height * (max(0, width) + 16))
+	rem := content
+	hasRem := true
+	blank := spaces(max(0, width))
+	for i := 0; i < height; i++ {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		if !hasRem {
+			out.WriteString(blank)
+			continue
+		}
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			out.WriteString(fitLine(rem[:nl], width))
+			rem = rem[nl+1:]
 		} else {
-			result[i] = strings.Repeat(" ", max(0, width))
+			out.WriteString(fitLine(rem, width))
+			hasRem = false
 		}
 	}
-	return strings.Join(result, "\n")
+	return out.String()
 }
 
 func overlay(base, content string, area rect) string {
@@ -471,9 +769,9 @@ func (m *Model) chooseKind() tea.Cmd {
 func (m *Model) kindMenuView() string {
 	rows := make([]string, len(resourceKinds))
 	for i, kind := range resourceKinds {
-		style := lipgloss.NewStyle().Foreground(textColor).Background(headerBG)
+		style := kindMenuRowStyle
 		if i == m.kindChoice {
-			style = style.Foreground(cyan).Background(selectedBG).Bold(true)
+			style = kindMenuSelectedStyle
 		}
 		rows[i] = style.Render(fitLine(" "+kindLabel(kind), m.layout.kindOptions.w-2))
 	}

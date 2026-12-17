@@ -840,3 +840,73 @@ func TestFullWidthOperatorColumnsAndScopedDrawer(t *testing.T) {
 		t.Fatalf("drawer missing selected workload scope:\n%s", drawerView)
 	}
 }
+
+func benchmarkModel(b *testing.B, drawerOpen bool) *Model {
+	b.Helper()
+	m := New(context.Background(), newFakeBackend(), &fakeInvestigator{}, false)
+	b.Cleanup(m.Close)
+	created := time.Now().UTC().Add(-25 * time.Minute).Format(time.RFC3339)
+	resources := make([]core.Resource, 30)
+	for i := range resources {
+		status := "Running"
+		restarts := 0
+		ready := true
+		if i%5 == 0 {
+			status = "CrashLoopBackOff"
+			restarts = 7
+			ready = false
+		}
+		resources[i] = core.Resource{
+			Ref:    core.ResourceRef{Kind: "pods", Namespace: "kubix-test-alpha", Name: fmt.Sprintf("workload-service-%02d-7cd5b9766", i), UID: fmt.Sprintf("u%d", i)},
+			Status: status,
+			Details: map[string]any{
+				"created_at": created,
+				"containers": []any{
+					map[string]any{"name": "app", "kind": "regular", "ready": ready, "restart_count": restarts},
+				},
+			},
+		}
+	}
+	m.setResources(resources)
+	m.setFormattedDetail(strings.Repeat("conditions:\n- type: Ready\n  status: \"True\"\n  reason: ContainersReady\n", 15))
+	m.drawerOpen = drawerOpen
+	if drawerOpen {
+		m.turns = []turn{
+			{question: "is orders-web healthy?", answer: "Yes, `orders-web` is **Running** with 1/1 ready containers."},
+			{question: "why is checkout-api restarting?", answer: "**Captured observations**\n- Container `checkout` exited with code 1.\n- Missing `DATABASE_URL` in previous logs."},
+		}
+	}
+	m.resize(140, 44)
+	return m
+}
+
+func BenchmarkTUIViewFullWidth(b *testing.B) {
+	m := benchmarkModel(b, false)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = m.View()
+	}
+}
+
+func BenchmarkTUIViewWithDrawer(b *testing.B) {
+	m := benchmarkModel(b, true)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = m.View()
+	}
+}
+
+func BenchmarkTUIResizeWithDrawer(b *testing.B) {
+	m := benchmarkModel(b, true)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			m.resize(140, 43)
+		} else {
+			m.resize(140, 44)
+		}
+	}
+}

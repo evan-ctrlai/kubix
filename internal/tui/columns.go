@@ -3,10 +3,10 @@ package tui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
@@ -69,14 +69,6 @@ func resourceColumns(tableWidth int) []tableColumnSpec {
 		{id: "name", title: "NAME", width: nameW},
 		{id: "status", title: "STATUS", width: statusW},
 	}
-}
-
-func bubbleColumns(specs []tableColumnSpec) []table.Column {
-	cols := make([]table.Column, len(specs))
-	for i, s := range specs {
-		cols[i] = table.Column{Title: s.title, Width: s.width}
-	}
-	return cols
 }
 
 func resourceRowCells(r core.Resource, specs []tableColumnSpec, now time.Time) []string {
@@ -175,26 +167,33 @@ func formatRestarts(r core.Resource) string {
 	if !known {
 		return "—"
 	}
-	return fmt.Sprintf("%d", restarts)
+	return strconv.Itoa(restarts)
 }
 
 func formatResourceAge(r core.Resource, now time.Time) string {
-	keys := []string{"created_at"}
 	if r.Ref.Kind == "events" {
-		keys = []string{"last_timestamp", "event_time", "created_at"}
-	}
-	for _, key := range keys {
-		raw, ok := r.Details[key].(string)
-		if !ok || strings.TrimSpace(raw) == "" {
-			continue
+		for _, key := range [3]string{"last_timestamp", "event_time", "created_at"} {
+			raw, ok := r.Details[key].(string)
+			if !ok || strings.TrimSpace(raw) == "" {
+				continue
+			}
+			ts, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				continue
+			}
+			return formatDurationAge(now.Sub(ts))
 		}
-		ts, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			continue
-		}
-		return formatDurationAge(now.Sub(ts))
+		return "—"
 	}
-	return "—"
+	raw, ok := r.Details["created_at"].(string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return "—"
+	}
+	ts, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "—"
+	}
+	return formatDurationAge(now.Sub(ts))
 }
 
 func formatDurationAge(d time.Duration) string {

@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/redact"
@@ -72,9 +71,16 @@ type Model struct {
 	focus                                                                      pane
 	help, quitting                                                             bool
 	prompt                                                                     textinput.Model
-	table                                                                      table.Model
 	conversation, inspector                                                    viewport.Model
 	markdown                                                                   *glamour.TermRenderer
+	markdownWidth                                                              int
+	markdownProfile                                                            termenv.Profile
+	markdownReady                                                              bool
+	conversationWidth                                                          int
+	conversationProfile                                                        termenv.Profile
+	conversationDirty                                                          bool
+	inspectorWrapWidth                                                         int
+	inspectorWrapped                                                           bool
 	turns                                                                      []turn
 	activity, detailText, listNotice                                           string
 	resources                                                                  []core.Resource
@@ -109,19 +115,12 @@ func New(ctx context.Context, backend core.Backend, investigator core.Investigat
 	prompt.PromptStyle = lipgloss.NewStyle().Foreground(cyan).Bold(true)
 	prompt.TextStyle = lipgloss.NewStyle().Foreground(textColor)
 	prompt.PlaceholderStyle = lipgloss.NewStyle().Foreground(muted)
-	t := table.New(table.WithFocused(true))
-	t.SetStyles(table.Styles{
-		Header: lipgloss.NewStyle().Foreground(muted).Background(headerBG).Bold(true).Padding(0, 1),
-		// Keep cells free of ANSI color resets so Selected can paint the whole row.
-		// The table's default foreground is applied around its completed view.
-		Cell:     lipgloss.NewStyle().Padding(0, 1),
-		Selected: lipgloss.NewStyle().Foreground(lipgloss.Color("#e8fbff")).Background(lipgloss.Color("#1e4b60")).Bold(true),
-	})
 	m := &Model{
 		rootCtx: rootCtx, ctx: ctx, cancel: cancel, backend: backend, investigator: investigator, demo: demo,
-		prompt: prompt, namespaceInput: newNamespaceInput(), table: t, kind: "pods", cursor: -1, inspectorMode: "details",
-		focus:    resourcesPane,
-		activity: "Ready · a AI drawer · i investigate", listNotice: "Loading pods…",
+		prompt: prompt, namespaceInput: newNamespaceInput(), kind: "pods", cursor: -1, inspectorMode: "details",
+		focus:             resourcesPane,
+		conversationDirty: true,
+		activity:          "Ready · a AI drawer · i investigate", listNotice: "Loading pods…",
 		detailText:   "Select a resource and press Enter to inspect it.",
 		conversation: viewport.New(40, 20), inspector: viewport.New(60, 15),
 	}
@@ -646,15 +645,6 @@ func (m *Model) syncTable() {
 		m.tableTop = m.cursor - count + 1
 	}
 	m.tableTop = max(0, min(m.tableTop, max(0, len(m.resources)-count)))
-	now := time.Now().UTC()
-	rows := []table.Row{}
-	for i := m.tableTop; i < min(len(m.resources), m.tableTop+count); i++ {
-		rows = append(rows, table.Row(resourceRowCells(m.resources[i], m.columns, now)))
-	}
-	m.table.SetRows(rows)
-	if len(rows) > 0 {
-		m.table.SetCursor(m.cursor - m.tableTop)
-	}
 }
 
 func sameRef(a, b *core.ResourceRef) bool {

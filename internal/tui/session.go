@@ -182,7 +182,6 @@ func (m *Model) clearSessionView() {
 	m.selected = nil
 	m.cursor = -1
 	m.tableTop = 0
-	m.table.SetRows(nil)
 	m.turns = nil
 	m.lastAnswer = nil
 	m.discovered = nil
@@ -330,7 +329,6 @@ func (m *Model) clearPageSelection() {
 	m.selected = nil
 	m.cursor = -1
 	m.tableTop = 0
-	m.table.SetRows(nil)
 	m.captured = nil
 	m.containers = nil
 	m.container = ""
