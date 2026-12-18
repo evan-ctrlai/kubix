@@ -82,3 +82,58 @@ func TestNamespaceExplicitFlagPreserved(t *testing.T) {
 		}
 	}
 }
+
+func TestFlagErrorsWriteOnlyToStderr(t *testing.T) {
+	errorCases := []struct {
+		name     string
+		args     []string
+		wantText string
+	}{
+		{name: "mcp-unknown-flag", args: []string{"mcp", "--bogus"}, wantText: "bogus"},
+		{name: "mcp-demo-unknown-flag", args: []string{"mcp", "--demo", "--bogus"}, wantText: "bogus"},
+		{name: "root-unknown-flag", args: []string{"--bogus"}, wantText: "bogus"},
+		{name: "collect-unknown-flag", args: []string{"collect", "--bogus"}, wantText: "bogus"},
+		{name: "invalid-duration-value", args: []string{"--model-timeout", "invalid"}, wantText: "model-timeout"},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := RunWithIO(tc.args, strings.NewReader(""), &stdout, &stderr)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code for %v, got 0 (stderr=%q)", tc.args, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected 0 bytes on stdout for %v, got %q", tc.args, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantText) {
+				t.Fatalf("expected stderr to mention %q for %v, got %q", tc.wantText, tc.args, stderr.String())
+			}
+		})
+	}
+
+	helpCases := []struct {
+		name     string
+		args     []string
+		wantText string
+	}{
+		{name: "root-help", args: []string{"--help"}, wantText: "Usage:"},
+		{name: "root-short-help", args: []string{"-h"}, wantText: "Usage:"},
+		{name: "mcp-help", args: []string{"mcp", "--help"}, wantText: "Kubix mcp"},
+		{name: "version-help", args: []string{"version", "--help"}, wantText: "Usage: kubix version"},
+	}
+	for _, tc := range helpCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := RunWithIO(tc.args, strings.NewReader(""), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("expected exit 0 for %v, got %d (stderr=%q)", tc.args, code, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), tc.wantText) {
+				t.Fatalf("expected stdout help to contain %q for %v, got %q", tc.wantText, tc.args, stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("expected 0 bytes on stderr for %v, got %q", tc.args, stderr.String())
+			}
+		})
+	}
+}

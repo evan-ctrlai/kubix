@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -383,6 +384,62 @@ func TestLogServerIgnoringBoundsIsStillBounded(t *testing.T) {
 	result := b.PodLogs(context.Background(), "apps", "checkout", "app", false)
 	if len(result.Errors) > 0 || len(result.Data["logs"].(string)) > logBytes || result.Data["truncated"] != true {
 		t.Fatalf("unbounded logs: %#v", result.Data)
+	}
+}
+
+func TestPodLogsTruncationPreservesValidUTF8Boundary(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "3-byte-rune-straddles-boundary",
+			payload: strings.Repeat("a", logBytes-1) + "界" + "tail",
+			want:    strings.Repeat("a", logBytes-1),
+		},
+		{
+			name:    "4-byte-rune-straddles-boundary",
+			payload: strings.Repeat("a", logBytes-2) + "🚀" + "tail",
+			want:    strings.Repeat("a", logBytes-2),
+		},
+		{
+			name:    "repeated-3-byte-runes-exceed-limit",
+			payload: strings.Repeat("界", logBytes),
+			want:    strings.Repeat("界", logBytes/3),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := httpBackend(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/log") {
+					_, _ = w.Write([]byte(tc.payload))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(testPod("checkout", "apps"))
+			})
+			result := b.PodLogs(context.Background(), "apps", "checkout", "app", false)
+			if len(result.Errors) > 0 {
+				t.Fatalf("PodLogs failed: %#v", result.Errors)
+			}
+			got, ok := result.Data["logs"].(string)
+			if !ok {
+				t.Fatalf("missing logs string: %#v", result.Data)
+			}
+			if result.Data["truncated"] != true {
+				t.Fatalf("expected truncated=true, got %#v", result.Data["truncated"])
+			}
+			if len(got) > logBytes {
+				t.Fatalf("logs exceeded byte cap: len=%d > %d", len(got), logBytes)
+			}
+			if !utf8.ValidString(got) || strings.ContainsRune(got, utf8.RuneError) {
+				t.Fatalf("PodLogs split a multi-byte UTF-8 rune: valid=%v tail=%q", utf8.ValidString(got), got[max(0, len(got)-16):])
+			}
+			if got != tc.want {
+				t.Fatalf("unexpected truncated logs: got len=%d want len=%d", len(got), len(tc.want))
+			}
+		})
 	}
 }
 

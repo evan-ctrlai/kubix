@@ -12,7 +12,11 @@ import (
 	"unicode/utf8"
 )
 
-const Redacted = "[REDACTED]"
+const (
+	Redacted             = "[REDACTED]"
+	truncationMarker     = "[TRUNCATED]"
+	truncationLineMarker = "\n[TRUNCATED]"
+)
 
 // Stats records integer counts of scrubbed items without storing redacted data.
 type Stats struct {
@@ -116,10 +120,23 @@ func scanTextFlags(s string) uint16 {
 }
 
 func TextWithStats(value string, maxChars int) (string, Stats) {
+	redacted, stats := redactTextUnbounded(value)
+	out, truncated := boundWithFlag(redacted, maxChars)
+	if !truncated {
+		return out, stats
+	}
+	stats.Truncations++
+	out, extra := stabilizeTruncatedText(redacted, out, maxChars)
+	stats.Add(extra)
+	return out, stats
+}
+
+func redactTextUnbounded(value string) (string, Stats) {
 	var stats Stats
 	flags := scanTextFlags(value)
 	if flags&(flagEsc|flagCtrl) != 0 {
 		value, stats = sanitizeWithFlags(value, -1, flags)
+		flags = scanTextFlags(value)
 	}
 	if flags&flagDash != 0 && strings.Contains(value, "PRIVATE KEY-----") {
 		value = replaceSecretLiteral(privateKey, value, Redacted, &stats)
@@ -167,11 +184,7 @@ func TextWithStats(value string, maxChars int) (string, Stats) {
 	if flags&(flagLowerX|flagDash) == (flagLowerX|flagDash) && strings.Contains(value, "xox") {
 		value = replaceSecretLiteral(slackToken, value, Redacted, &stats)
 	}
-	out, truncated := boundWithFlag(value, maxChars)
-	if truncated {
-		stats.Truncations++
-	}
-	return out, stats
+	return value, stats
 }
 
 func replaceSecretLiteral(re *regexp.Regexp, value, repl string, stats *Stats) string {
@@ -411,14 +424,124 @@ func boundWithFlag(value string, maxChars int) (string, bool) {
 	if maxChars < 0 || len(value) <= maxChars {
 		return value, false
 	}
+	if maxChars < len(truncationLineMarker) {
+		count := 0
+		for range value {
+			if count == maxChars {
+				if maxChars >= len(truncationMarker) {
+					return truncationMarker, true
+				}
+				return "", true
+			}
+			count++
+		}
+		return value, false
+	}
+	budget := maxChars - len(truncationLineMarker)
+	cutIdx := 0
 	count := 0
 	for i := range value {
+		if count == budget {
+			cutIdx = i
+		}
 		if count == maxChars {
-			return value[:i] + "\n[TRUNCATED]", true
+			cutIdx = backoffRedacted(value, cutIdx)
+			if cutIdx == 0 {
+				return truncationMarker, true
+			}
+			return value[:cutIdx] + truncationLineMarker, true
 		}
 		count++
 	}
 	return value, false
+}
+
+// stabilizeTruncatedText guarantees that a truncated TextWithStats output is a
+// fixed point of TextWithStats: it stays within maxChars runes, preserves an
+// intact truncation marker, and neither leaks newly bounded secrets nor
+// re-triggers redaction against the truncation marker on a second pass.
+func stabilizeTruncatedText(redacted, candidate string, maxChars int) (string, Stats) {
+	if candidate == "" || candidate == truncationMarker {
+		return candidate, Stats{}
+	}
+	prefix, ok := strings.CutSuffix(candidate, truncationLineMarker)
+	if !ok {
+		return candidate, Stats{}
+	}
+	for len(prefix) > 0 {
+		candidate = prefix + truncationLineMarker
+		rechecked, reStats := redactTextUnbounded(candidate)
+		if rechecked == candidate {
+			return candidate, Stats{}
+		}
+		if strings.HasSuffix(rechecked, truncationLineMarker) && runeCountAtMost(rechecked, maxChars) {
+			if again, _ := redactTextUnbounded(rechecked); again == rechecked {
+				return rechecked, reStats
+			}
+		}
+		diff := firstDiffIndex(candidate, rechecked)
+		if diff < len(prefix) {
+			for diff > 0 && !utf8.RuneStart(prefix[diff]) {
+				diff--
+			}
+			if diff < len(prefix) {
+				prefix = prefix[:diff]
+			} else {
+				prefix = dropLastRune(prefix)
+			}
+		} else if idx := strings.LastIndexAny(prefix, ":="); idx >= 0 {
+			prefix = prefix[:idx]
+		} else {
+			prefix = dropLastRune(prefix)
+		}
+		prefix = redacted[:backoffRedacted(redacted, len(prefix))]
+	}
+	return truncationMarker, Stats{}
+}
+
+func backoffRedacted(full string, cutIdx int) int {
+	if cutIdx <= 0 || cutIdx >= len(full) {
+		return cutIdx
+	}
+	start := max(0, cutIdx-len(Redacted)+1)
+	for i := start; i < cutIdx; i++ {
+		if i+len(Redacted) <= len(full) && full[i:i+len(Redacted)] == Redacted {
+			return i
+		}
+	}
+	return cutIdx
+}
+
+func runeCountAtMost(s string, maxChars int) bool {
+	if maxChars < 0 || len(s) <= maxChars {
+		return true
+	}
+	count := 0
+	for range s {
+		count++
+		if count > maxChars {
+			return false
+		}
+	}
+	return true
+}
+
+func firstDiffIndex(a, b string) int {
+	n := min(len(a), len(b))
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}
+
+func dropLastRune(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	_, size := utf8.DecodeLastRuneInString(s)
+	return s[:len(s)-max(size, 1)]
 }
 
 // TruncateUTF8Bytes bounds data to at most maxBytes of valid UTF-8, reserving
