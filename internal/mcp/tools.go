@@ -168,10 +168,17 @@ func (s *Server) toolCollectBundle(ctx context.Context, rawArgs json.RawMessage)
 	if kind != "namespace" && name == "" {
 		return toolError("name is required for kind " + kind)
 	}
-	if kind == "namespace" && name == "" {
-		name = ns
+	if kind == "namespace" {
+		if pinned := s.backend.Namespace(); pinned != "" && name != "" && name != pinned {
+			return toolError(fmt.Sprintf("namespace %q is outside the pinned scope (%q)", name, pinned))
+		}
 		if name == "" {
-			name = "all-namespaces"
+			name = ns
+			if name == "" {
+				name = "all-namespaces"
+			}
+		} else {
+			ns = name
 		}
 	}
 	if args.Container != "" && kind != "pods" {

@@ -20,6 +20,7 @@ import (
 
 const (
 	defaultProtocolVersion  = "2024-11-05"
+	latestProtocolVersion   = "2025-06-18"
 	maxMessageBytes         = 1024 * 1024
 	maxResponseBytes        = 64 * 1024
 	maxConcurrentCalls      = 2
@@ -158,9 +159,13 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
-		version := defaultProtocolVersion
-		if supportedProtocolVersions[params.ProtocolVersion] {
+		version := latestProtocolVersion
+		if params.ProtocolVersion == "" {
+			version = defaultProtocolVersion
+		} else if supportedProtocolVersions[params.ProtocolVersion] {
 			version = params.ProtocolVersion
+		} else if params.ProtocolVersion < defaultProtocolVersion {
+			version = defaultProtocolVersion
 		}
 		nsScope := s.backend.Namespace()
 		if nsScope == "" {

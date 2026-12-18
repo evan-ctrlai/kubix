@@ -262,3 +262,41 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 		t.Fatalf("unexpected namespace summary:\n%s", nsBundle.SummaryMarkdown)
 	}
 }
+
+func TestCollectNamespaceSortsUnhealthyBeforeTruncation(t *testing.T) {
+	objs := make([]runtime.Object, 0, 40)
+	// Add 30 healthy pods first, then 22 pending pods, then 1 severe CrashLoopBackOff pod at the very end.
+	for i := 0; i < 30; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "healthy-" + string(rune('a'+i%26)) + "-" + string(rune('0'+i/10)) + string(rune('0'+i%10)), Namespace: "apps", UID: types.UID("hp-" + string(rune('0'+i/10)) + string(rune('0'+i%10)))},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "busybox"}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true, RestartCount: 0}}},
+		})
+	}
+	for i := 0; i < 22; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pending-" + string(rune('0'+i/10)) + string(rune('0'+i%10)), Namespace: "apps", UID: types.UID("pp-" + string(rune('0'+i/10)) + string(rune('0'+i%10)))},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "busybox"}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		})
+	}
+	objs = append(objs, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "critical-crashloop", Namespace: "apps", UID: "crit-1"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "busybox"}}},
+		Status: corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: false, RestartCount: 15, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}}},
+		},
+	})
+
+	b := NewWithClient(fake.NewClientset(objs...), "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}, "", nil)
+	podsObs := findObservation(t, inv, "Namespace Pods")
+	if !strings.Contains(podsObs.Payload, `"healthy_count":30`) || !strings.Contains(podsObs.Payload, `"unhealthy_count":23`) {
+		t.Fatalf("unexpected namespace pod counts: %s", podsObs.Payload)
+	}
+	// critical-crashloop must be sorted to the front before the 20-pod cap!
+	if !strings.Contains(podsObs.Payload, "critical-crashloop") {
+		t.Fatalf("critical CrashLoopBackOff pod was dropped by truncation: %s", podsObs.Payload)
+	}
+}

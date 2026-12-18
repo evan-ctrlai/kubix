@@ -94,15 +94,24 @@ func TestMCPScopeEscapeSecretRejectionAndUnknownTools(t *testing.T) {
 	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second)
 
 	resps := sendRPC(t, srv,
+		`{"jsonrpc":"2.0","id":"init-str","method":"initialize","params":{"protocolVersion":"2026-09-01"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"init-str"}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"secrets"}}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"pods","namespace":"kube-system"}}}`,
+		`{"jsonrpc":"2.0","id":"ns-escape","method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"pods","namespace":"kube-system"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"namespace","name":"kube-system"}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubectl_exec","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"pod","name":"checkout-7d9b6-x2k9p","unexpected":true}}}`,
 	)
-	for i, r := range resps {
-		res, ok := r.Result.(map[string]any)
+	if len(resps) != 6 {
+		t.Fatalf("expected 6 responses (notification must emit zero output), got %d", len(resps))
+	}
+	if string(resps[0].ID) != `"init-str"` || resps[0].Result.(map[string]any)["protocolVersion"] != latestProtocolVersion {
+		t.Fatalf("newer protocol negotiation or string id failed: %+v", resps[0])
+	}
+	for i := 1; i < len(resps); i++ {
+		res, ok := resps[i].Result.(map[string]any)
 		if !ok || res["isError"] != true {
-			t.Fatalf("request %d should have returned isError=true, got %+v", i+1, r)
+			t.Fatalf("request %d should have returned isError=true, got %+v", i, resps[i])
 		}
 	}
 }
