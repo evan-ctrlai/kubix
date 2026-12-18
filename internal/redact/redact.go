@@ -33,10 +33,10 @@ func (s Stats) Total() int {
 }
 
 var (
-	sensitiveKey   = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|private[-_]?key)`)
+	sensitiveKey   = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|private[-_]?key|set[-_]?cookie|cookie)`)
 	privateKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	auth           = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
-	keyValue       = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|client[-_]?secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\[REDACTED\]|[^\s,;&}\]]+)`)
+	keyValue       = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|client[-_]?secret|set[-_]?cookie|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\[REDACTED\]|[^\s,;&}\]]+)`)
 	urlCredentials = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@`)
 	jwt            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
 	awsAccessKey   = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
@@ -45,7 +45,7 @@ var (
 	stripeKey      = regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b`)
 	googleAPIKey   = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	cookieHeader   = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)([^\r\n]+)`)
-	signedURLParam = regexp.MustCompile(`(?i)([?&](?:x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|sig|signature|access_token|id_token)=)([^&\s"']+)`)
+	signedURLParam = regexp.MustCompile(`(?i)((?:^|[?&;])(?:x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|sig|signature|access_token|id_token)=)([^&\s;"']+)`)
 	ansi           = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07]*(?:\x07|\x1b\\\\))")
 )
 
@@ -73,7 +73,7 @@ func TextWithStats(value string, maxChars int) (string, Stats) {
 	if strings.IndexByte(value, '@') >= 0 && strings.Contains(value, "://") {
 		value = replaceSecret(urlCredentials, value, "${1}"+Redacted+"@", &stats)
 	}
-	if strings.IndexByte(value, '=') >= 0 && (strings.IndexByte(value, '?') >= 0 || strings.IndexByte(value, '&') >= 0) {
+	if strings.IndexByte(value, '=') >= 0 && (strings.IndexByte(value, '?') >= 0 || strings.IndexByte(value, '&') >= 0 || strings.IndexByte(value, ';') >= 0 || containsFoldASCII(value, "sig=") || containsFoldASCII(value, "signature=") || containsFoldASCII(value, "_token=")) {
 		value = replaceSecret(signedURLParam, value, "${1}"+Redacted, &stats)
 	}
 	if strings.Contains(value, "eyJ") {
@@ -166,7 +166,8 @@ func hasSensitiveKeyword(s string) bool {
 		containsFoldASCII(s, "token") ||
 		containsFoldASCII(s, "auth") ||
 		containsFoldASCII(s, "cred") ||
-		containsFoldASCII(s, "key")
+		containsFoldASCII(s, "key") ||
+		containsFoldASCII(s, "cookie")
 }
 
 // containsFoldASCII reports whether s contains lower (lowercase ASCII) using

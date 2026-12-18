@@ -71,6 +71,15 @@ func TestCollectDemoNamespaceAndServiceAndVersion(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
+	if code := Run([]string{"collect", "--demo", "-n", "demo", "node/demo-worker-1", "-q"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("node collect with -n flag failed: code=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Node health investigation") {
+		t.Fatalf("expected node investigation output:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
 	if code := Run([]string{"version"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), Version) {
 		t.Fatalf("version subcommand failed: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
 	}

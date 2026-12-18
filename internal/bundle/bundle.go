@@ -182,23 +182,24 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 }
 
 // RenderMarkdown formats a Bundle for Slack, Jira, PagerDuty, or terminal pipes.
-// When verbose is false, output stays concise and handover-ready; when verbose
-// is true, captured source excerpts and metadata are appended.
+// When verbose is false, output stays concise and handover-ready with a single
+// header line and above-the-fold top findings; when verbose is true, captured
+// source excerpts and metadata are appended.
 func RenderMarkdown(b Bundle, verbose bool) string {
 	var out strings.Builder
 	scope := b.Target.DisplayName()
 	if b.Target.Kind == "namespace" {
 		scope = "namespace/" + b.Target.Name
 	}
-	out.WriteString("### Kubix Incident Bundle · `" + InlineCapture(scope) + "`\n")
-	nsLabel := b.Namespace
-	if nsLabel == "" {
-		nsLabel = "all-namespaces"
+	r := b.RedactionSummary
+	// One-line scannable handover header (target, context, UTC timestamp, redactions).
+	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`\n",
+		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.Total()))
+	if top := topFindingsLine(b.Investigation); top != "" {
+		out.WriteString("**Top findings:** " + top + "\n")
 	}
-	out.WriteString(fmt.Sprintf("- **Context:** `%s` · **Scope:** `%s` · **Captured:** `%s`\n",
-		InlineCapture(b.Context), InlineCapture(nsLabel), b.GeneratedAt.UTC().Format(time.RFC3339)))
 	if b.Investigation != nil {
-		out.WriteString(fmt.Sprintf("- **Bundle ID:** `%s` · **Sources:** %d · **Citations:** %d\n",
+		out.WriteString(fmt.Sprintf("`%s` · %d sources · %d citations\n",
 			InlineCapture(b.Investigation.ID), len(b.Investigation.Observations), len(b.Investigation.Citations)))
 	}
 	out.WriteString("\n")
@@ -224,10 +225,70 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 		}
 	}
 
-	r := b.RedactionSummary
 	out.WriteString(fmt.Sprintf("\n---\n*Redaction: %d secret(s) scrubbed, %d sensitive key(s) redacted, %d terminal control(s) stripped, %d truncation(s). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*\n",
 		r.SecretsRedacted, r.SensitiveKeysRedacted, r.ControlsStripped, r.Truncations))
 	return out.String()
+}
+
+func topFindingsLine(inv *core.Investigation) string {
+	if inv == nil {
+		return ""
+	}
+	if IsHealthyCapture(inv) {
+		return "No active failure observed at capture time"
+	}
+	highlights := []string{}
+	for _, o := range inv.Observations {
+		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") {
+			continue
+		}
+		var root any
+		if json.Unmarshal([]byte(o.Payload), &root) != nil {
+			continue
+		}
+		switch {
+		case o.Source == "kubernetes/pods" && o.Ref == inv.Target:
+			status, _ := core.ResolveJSONPointer(root, "/status")
+			summary, _ := core.ResolveJSONPointer(root, "/summary")
+			if status != nil {
+				part := InlineCapture(fmt.Sprint(status))
+				if summary != nil && fmt.Sprint(summary) != "" {
+					part += " (" + InlineCapture(fmt.Sprint(summary)) + ")"
+				}
+				highlights = append(highlights, part)
+			}
+		case (o.Source == "kubernetes/deployments" || o.Source == "kubernetes/statefulsets" || o.Source == "kubernetes/daemonsets" || o.Source == "kubernetes/jobs") && o.Ref == inv.Target:
+			status, _ := core.ResolveJSONPointer(root, "/status")
+			summary, _ := core.ResolveJSONPointer(root, "/summary")
+			if status != nil {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(status))+" ("+InlineCapture(fmt.Sprint(summary))+")")
+			}
+		case o.Source == "kubix/routing-analysis":
+			if f0, ok := core.ResolveJSONPointer(root, "/findings/0"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(f0)))
+			}
+		case o.Source == "kubernetes/nodes" && o.Ref == inv.Target:
+			status, _ := core.ResolveJSONPointer(root, "/status")
+			if status != nil {
+				highlights = append(highlights, "Node "+InlineCapture(fmt.Sprint(status)))
+			}
+			if u, ok := core.ResolveJSONPointer(root, "/details/unschedulable"); ok && fmt.Sprint(u) == "true" {
+				highlights = append(highlights, "cordoned")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
+			if cnt, ok := core.ResolveJSONPointer(root, "/unhealthy_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" unhealthy Pod(s)")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
+			if cnt, ok := core.ResolveJSONPointer(root, "/degraded_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" degraded Deployment(s)")
+			}
+		}
+		if len(highlights) >= 3 {
+			break
+		}
+	}
+	return strings.Join(highlights, " · ")
 }
 
 // RenderJSON encodes a Bundle as indented UTF-8 JSON.

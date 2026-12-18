@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -29,17 +30,17 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		return c.caseData
 	}
 	c.limit("Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read")
-	c.limit("Namespace snapshot examines bounded pages (up to 50 Pods/Deployments/Services and 30 Warning Events)")
+	c.limit("Namespace snapshot examines bounded pages (up to 100 Pods/Deployments, 50 Services, and 50 Warning Events), prioritizing unhealthy workloads and newest events before capping")
 
-	// 1. Bounded Pods page (surface unhealthy pods first).
-	podQuery := fmt.Sprintf("LIST pods namespace=%s limit=50", scope)
+	// 1. Bounded Pods page (healthy pods kept as counts only; unhealthy sorted by severity & restarts before truncating).
+	podQuery := fmt.Sprintf("LIST pods namespace=%s limit=100", scope)
 	podList, podObs := captureRead(c, "Namespace Pods", "kubernetes/pods", target, podQuery, func(ctx context.Context) (*corev1.PodList, error) {
-		return b.client.CoreV1().Pods(scope).List(ctx, metav1.ListOptions{Limit: 50})
+		return b.client.CoreV1().Pods(scope).List(ctx, metav1.ListOptions{Limit: 100})
 	})
 	if podList == nil {
 		c.add(podObs)
 	} else {
-		unhealthy := make([]core.Resource, 0)
+		unhealthyRaw := make([]corev1.Pod, 0)
 		healthyCount := 0
 		for i := range podList.Items {
 			item := &podList.Items[i]
@@ -50,29 +51,45 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				healthyCount++
 				continue
 			}
-			r := podResource(item)
+			unhealthyRaw = append(unhealthyRaw, *item)
+		}
+		sort.SliceStable(unhealthyRaw, func(i, j int) bool {
+			si, sj := podSeverity(&unhealthyRaw[i]), podSeverity(&unhealthyRaw[j])
+			if si != sj {
+				return si > sj
+			}
+			ri, rj := podTotalRestarts(&unhealthyRaw[i]), podTotalRestarts(&unhealthyRaw[j])
+			if ri != rj {
+				return ri > rj
+			}
+			return unhealthyRaw[i].CreationTimestamp.After(unhealthyRaw[j].CreationTimestamp.Time)
+		})
+		capped := min(len(unhealthyRaw), 20)
+		unhealthy := make([]core.Resource, 0, capped)
+		for i := 0; i < capped; i++ {
+			r := podResource(&unhealthyRaw[i])
 			unhealthy = append(unhealthy, r)
 			c.addResource(r)
 		}
-		truncated := podList.Continue != "" || len(podList.Items) >= 50
+		truncated := podList.Continue != "" || len(podList.Items) >= 100 || len(unhealthyRaw) > capped
 		podObs.State, podObs.ResourceVersion = "sampled", podList.ResourceVersion
 		if truncated {
-			c.limit("Namespace Pods page was bounded at 50 items; additional pods may exist")
+			c.limit("Namespace Pods sample was bounded (up to 100 fetched, top 20 unhealthy retained); additional pods may exist")
 		}
 		podObs.Payload = c.json(map[string]any{
 			"total_sampled":   len(podList.Items),
 			"healthy_count":   healthyCount,
-			"unhealthy_count": len(unhealthy),
-			"unhealthy_pods":  unhealthy[:min(len(unhealthy), 20)],
+			"unhealthy_count": len(unhealthyRaw),
+			"unhealthy_pods":  unhealthy,
 			"truncated":       truncated,
 		}, &podObs)
 		c.add(podObs)
 	}
 
-	// 2. Bounded Deployments page.
-	depQuery := fmt.Sprintf("LIST deployments namespace=%s limit=50", scope)
+	// 2. Bounded Deployments page (degraded sorted before progressing before capping).
+	depQuery := fmt.Sprintf("LIST deployments namespace=%s limit=100", scope)
 	depList, depObs := captureRead(c, "Namespace Deployments", "kubernetes/deployments", target, depQuery, func(ctx context.Context) (*appsv1.DeploymentList, error) {
-		return b.client.AppsV1().Deployments(scope).List(ctx, metav1.ListOptions{Limit: 50})
+		return b.client.AppsV1().Deployments(scope).List(ctx, metav1.ListOptions{Limit: 100})
 	})
 	if depList == nil {
 		c.add(depObs)
@@ -90,18 +107,29 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				continue
 			}
 			degraded = append(degraded, r)
-			c.addResource(r)
 		}
-		truncated := depList.Continue != "" || len(depList.Items) >= 50
+		sort.SliceStable(degraded, func(i, j int) bool {
+			di := degraded[i].Status == "Degraded" || degraded[i].Status == "Unavailable"
+			dj := degraded[j].Status == "Degraded" || degraded[j].Status == "Unavailable"
+			if di != dj {
+				return di
+			}
+			return degraded[i].Ref.Name < degraded[j].Ref.Name
+		})
+		capped := min(len(degraded), 20)
+		for i := 0; i < capped; i++ {
+			c.addResource(degraded[i])
+		}
+		truncated := depList.Continue != "" || len(depList.Items) >= 100 || len(degraded) > capped
 		depObs.State, depObs.ResourceVersion = "sampled", depList.ResourceVersion
 		if truncated {
-			c.limit("Namespace Deployments page was bounded at 50 items; additional deployments may exist")
+			c.limit("Namespace Deployments sample was bounded; additional deployments may exist")
 		}
 		depObs.Payload = c.json(map[string]any{
 			"total_sampled":        len(depList.Items),
 			"available_count":      availableCount,
 			"degraded_count":       len(degraded),
-			"degraded_deployments": degraded[:min(len(degraded), 20)],
+			"degraded_deployments": degraded[:capped],
 			"truncated":            truncated,
 		}, &depObs)
 		c.add(depObs)
@@ -135,23 +163,32 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		c.add(svcObs)
 	}
 
-	// 4. Bounded Warning Events page.
+	// 4. Bounded Warning Events page (sorted newest-first before capping to 30).
 	evSelector := fields.OneTermEqualSelector("type", "Warning").String()
-	evQuery := fmt.Sprintf("LIST events namespace=%s field_selector=%s limit=%d", scope, evSelector, crashLoopEventLimit)
+	evQuery := fmt.Sprintf("LIST events namespace=%s field_selector=%s limit=50", scope, evSelector)
 	evList, evObs := captureRead(c, "Namespace Warning events", "kubernetes/events", target, evQuery, func(ctx context.Context) (*corev1.EventList, error) {
-		return b.client.CoreV1().Events(scope).List(ctx, metav1.ListOptions{FieldSelector: evSelector, Limit: crashLoopEventLimit})
+		return b.client.CoreV1().Events(scope).List(ctx, metav1.ListOptions{FieldSelector: evSelector, Limit: 50})
 	})
 	if evList == nil {
 		c.add(evObs)
 	} else {
-		events := make([]core.Resource, 0, min(len(evList.Items), crashLoopEventLimit))
-		for _, event := range evList.Items[:min(len(evList.Items), crashLoopEventLimit)] {
+		rawEvents := make([]corev1.Event, 0, len(evList.Items))
+		for _, event := range evList.Items {
 			if scope != "" && event.Namespace != scope {
 				continue
 			}
 			if event.Type != "" && event.Type != "Warning" {
 				continue
 			}
+			rawEvents = append(rawEvents, event)
+		}
+		sort.SliceStable(rawEvents, func(i, j int) bool {
+			return eventTime(&rawEvents[i]).After(eventTime(&rawEvents[j]))
+		})
+		capped := min(len(rawEvents), crashLoopEventLimit)
+		events := make([]core.Resource, 0, capped)
+		for i := 0; i < capped; i++ {
+			event := rawEvents[i]
 			var stats redact.Stats
 			event.Message, stats = redact.TextWithStats(event.Message, 1000)
 			c.addRedactStats(stats)
@@ -160,7 +197,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				events = append(events, r)
 			}
 		}
-		truncated := evList.Continue != "" || len(evList.Items) > crashLoopEventLimit
+		truncated := evList.Continue != "" || len(rawEvents) > capped
 		evObs.State, evObs.ResourceVersion = "sampled", evList.ResourceVersion
 		if truncated {
 			c.limit("Namespace Warning events page was bounded; additional events may exist")
@@ -170,4 +207,51 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	}
 
 	return c.caseData
+}
+
+func podSeverity(pod *corev1.Pod) int {
+	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodFailed {
+		return 5
+	}
+	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
+		if cs.State.Waiting != nil {
+			switch cs.State.Waiting.Reason {
+			case "CrashLoopBackOff", "OOMKilled":
+				return 5
+			case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError":
+				return 4
+			}
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return 4
+		}
+		if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
+			return 5
+		}
+	}
+	if pod.Status.Phase == corev1.PodPending {
+		return 3
+	}
+	return 2
+}
+
+func podTotalRestarts(pod *corev1.Pod) int32 {
+	var total int32
+	for _, cs := range pod.Status.ContainerStatuses {
+		total += cs.RestartCount
+	}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		total += cs.RestartCount
+	}
+	return total
+}
+
+func eventTime(ev *corev1.Event) time.Time {
+	if !ev.LastTimestamp.IsZero() {
+		return ev.LastTimestamp.Time
+	}
+	if !ev.EventTime.IsZero() {
+		return ev.EventTime.Time
+	}
+	return ev.CreationTimestamp.Time
 }

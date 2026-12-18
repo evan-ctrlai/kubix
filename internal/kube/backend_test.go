@@ -539,3 +539,48 @@ func TestStatefulSetDaemonSetJobAndSafePodMetadata(t *testing.T) {
 		t.Fatalf("env var value leaked into pod details: %s", raw)
 	}
 }
+
+func TestControllerProjectionsNeverLeakCommandArgsEnvOrLastApplied(t *testing.T) {
+	sensitiveTpl := corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:    "migrate",
+				Image:   "app:v1",
+				Command: []string{"/bin/sh", "-c", "migrate --token=cmd-secret-leak"},
+				Args:    []string{"--dsn=postgres://user:arg-secret-leak@db/app"},
+				Env:     []corev1.EnvVar{{Name: "API_KEY", Value: "env-secret-leak"}},
+			}},
+		},
+	}
+	ann := map[string]string{
+		"kubectl.kubernetes.io/last-applied-configuration": `{"spec":{"containers":[{"env":[{"name":"SECRET","value":"last-applied-secret-leak"}]}]}}`,
+	}
+	api := fake.NewClientset(
+		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "apps", UID: "s1", Annotations: ann}, Spec: appsv1.StatefulSetSpec{Template: sensitiveTpl}},
+		&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "apps", UID: "d1", Annotations: ann}, Spec: appsv1.DaemonSetSpec{Template: sensitiveTpl}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "mig", Namespace: "apps", UID: "j1", Annotations: ann}, Spec: batchv1.JobSpec{Template: sensitiveTpl}},
+	)
+	b := NewWithClient(api, "test", "apps")
+	for _, tc := range []struct{ kind, name string }{{"statefulsets", "db"}, {"daemonsets", "agent"}, {"jobs", "mig"}} {
+		got := b.GetResource(context.Background(), tc.kind, "apps", tc.name)
+		if len(got.Errors) > 0 || len(got.Resources) != 1 {
+			t.Fatalf("%s failed: %#v", tc.kind, got)
+		}
+		raw, _ := json.Marshal(got.Resources[0])
+		for _, secret := range []string{"cmd-secret-leak", "arg-secret-leak", "env-secret-leak", "last-applied-secret-leak"} {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("%s leaked %q: %s", tc.kind, secret, string(raw))
+			}
+		}
+	}
+	cj := cronJobResource(&batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "apps", UID: "c1", Annotations: ann},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 * * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: sensitiveTpl}}},
+	})
+	rawCJ, _ := json.Marshal(cj)
+	for _, secret := range []string{"cmd-secret-leak", "arg-secret-leak", "env-secret-leak", "last-applied-secret-leak"} {
+		if strings.Contains(string(rawCJ), secret) {
+			t.Fatalf("cronjob leaked %q: %s", secret, string(rawCJ))
+		}
+	}
+}

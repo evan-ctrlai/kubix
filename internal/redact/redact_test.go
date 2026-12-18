@@ -134,11 +134,17 @@ func TestCloudSaaSTokensAndRedactionStats(t *testing.T) {
 	}
 
 	_, valStats := ValueWithStats(map[string]any{
-		"api_key": "raw-val",
-		"note":    gh,
+		"api_key":    "raw-val",
+		"cookie":     "sid=abc",
+		"set-cookie": "csrf=def",
+		"note":       gh,
 	}, 1000)
-	if valStats.SensitiveKeysRedacted != 1 || valStats.SecretsRedacted != 1 || valStats.Total() != 2 {
+	if valStats.SensitiveKeysRedacted != 3 || valStats.SecretsRedacted != 1 || valStats.Total() != 4 {
 		t.Fatalf("unexpected ValueWithStats counts: %+v", valStats)
+	}
+	// Ensure anchored sig= does not false-positive on words like design= or assign=.
+	if got := Text("design=clean assign=ok ?sig=secret123", 200); !strings.Contains(got, "design=clean") || !strings.Contains(got, "assign=ok") || strings.Contains(got, "secret123") {
+		t.Fatalf("sig= anchoring failed: %q", got)
 	}
 }
 
