@@ -1,0 +1,597 @@
+{
+  "schema_version": "kubix.bundle/v1",
+  "kubix_version": "0.3.0-golden",
+  "generated_at": "2026-12-17T12:00:08Z",
+  "untrusted_cluster_data": true,
+  "context": "prod-us",
+  "namespace": "payments",
+  "target": {
+    "kind": "pods",
+    "namespace": "payments",
+    "name": "checkout-7d9b6-x2k9p",
+    "uid": "uid-pod-checkout"
+  },
+  "redaction_summary": {
+    "secrets_redacted": 0,
+    "sensitive_keys_redacted": 0,
+    "controls_stripped": 0,
+    "truncations": 0
+  },
+  "summary_markdown": "**CrashLoop investigation · checkout-7d9b6-x2k9p**\n\n**Captured observations**\n- At capture, pod `checkout-7d9b6-x2k9p` was **CrashLoopBackOff**. [E8]\n- Container `checkout` has 12 restarts [E16]; last termination: Error [E20] (exit 1) [E21].\n- Previous logs · checkout report: `2026-12-17T11:57:59Z FATAL: required setting DATABASE_URL is missing`. [E36]\n- Previous logs · checkout report: `2026-12-17T11:57:59Z application exiting with code 1`. [E37]\n- Captured owning ReplicaSet `checkout-7d9b6`: Ready 0/1. [E23]\n- Captured owning Deployment `checkout`: Ready 0/1 | updated 1. [E30]\n- A related event reports: BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments. [E35]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "investigation": {
+    "id": "pod-golden-crashloop",
+    "kind": "pod",
+    "context": "prod-us",
+    "namespace": "payments",
+    "target": {
+      "kind": "pods",
+      "namespace": "payments",
+      "name": "checkout-7d9b6-x2k9p",
+      "uid": "uid-pod-checkout"
+    },
+    "started_at": "2026-12-17T12:00:00Z",
+    "finished_at": "2026-12-17T12:00:08Z",
+    "resources": [
+      {
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "status": "CrashLoopBackOff",
+        "summary": "Ready 0/1 | restarts 12 | node worker-01",
+        "details": {
+          "conditions": [
+            {
+              "last_transition_time": "2026-12-17T11:30:00Z",
+              "message": "",
+              "reason": "",
+              "status": "True",
+              "type": "PodScheduled"
+            },
+            {
+              "last_transition_time": "2026-12-17T11:58:00Z",
+              "message": "containers with unready status: [checkout]",
+              "reason": "ContainersNotReady",
+              "status": "False",
+              "type": "Ready"
+            }
+          ],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/checkout:2.4.0",
+              "kind": "regular",
+              "last_state": {
+                "terminated": {
+                  "exit_code": 1,
+                  "finished_at": "2026-12-17T11:58:00Z",
+                  "message": "",
+                  "reason": "Error",
+                  "signal": 0,
+                  "started_at": "2026-12-17T11:30:00Z"
+                }
+              },
+              "name": "checkout",
+              "ports": [
+                {
+                  "container_port": 8080,
+                  "name": "http",
+                  "protocol": "TCP"
+                }
+              ],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 12,
+              "state": {
+                "waiting": {
+                  "message": "back-off 5m0s restarting failed container=checkout pod=checkout-7d9b6-x2k9p_payments",
+                  "reason": "CrashLoopBackOff"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-17T11:30:00Z",
+          "generation": 0,
+          "labels": {
+            "app": "checkout",
+            "pod-template-hash": "7d9b6"
+          },
+          "labels_truncated": false,
+          "message": "",
+          "node_name": "worker-01",
+          "owners": [
+            {
+              "controller": true,
+              "kind": "ReplicaSet",
+              "name": "checkout-7d9b6",
+              "uid": "uid-rs-checkout"
+            }
+          ],
+          "phase": "Running",
+          "reason": "",
+          "restart_policy": "Always"
+        }
+      },
+      {
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "checkout-7d9b6",
+          "uid": "uid-rs-checkout"
+        },
+        "status": "Progressing",
+        "summary": "Ready 0/1",
+        "details": {
+          "available_replicas": 0,
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/checkout:2.4.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "checkout",
+              "ports": [
+                {
+                  "container_port": 8080,
+                  "name": "http",
+                  "protocol": "TCP"
+                }
+              ],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T11:30:00Z",
+          "desired_replicas": 1,
+          "generation": 0,
+          "observed_generation": 1,
+          "owners": [
+            {
+              "controller": true,
+              "kind": "Deployment",
+              "name": "checkout",
+              "uid": "uid-dep-checkout"
+            }
+          ],
+          "ready_replicas": 0,
+          "revision": "7"
+        }
+      },
+      {
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "checkout",
+          "uid": "uid-dep-checkout"
+        },
+        "status": "Progressing",
+        "summary": "Ready 0/1 | updated 1",
+        "details": {
+          "available_replicas": 0,
+          "conditions": [],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/checkout:2.4.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "checkout",
+              "ports": [
+                {
+                  "container_port": 8080,
+                  "name": "http",
+                  "protocol": "TCP"
+                }
+              ],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T11:30:00Z",
+          "desired_replicas": 1,
+          "generation": 7,
+          "observed_generation": 7,
+          "ready_replicas": 0,
+          "unavailable_replicas": 1,
+          "updated_replicas": 1
+        }
+      }
+    ],
+    "observations": [
+      {
+        "id": "O1",
+        "title": "Pod snapshot",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "resource_version": "410",
+        "captured_at": "2026-12-17T12:00:01Z",
+        "state": "captured",
+        "query": "GET pod namespace=payments name=checkout-7d9b6-x2k9p expected_uid=uid-pod-checkout",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"checkout-7d9b6-x2k9p\",\"uid\":\"uid-pod-checkout\"},\"status\":\"CrashLoopBackOff\",\"summary\":\"Ready 0/1 | restarts 12 | node worker-01\",\"details\":{\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:30:00Z\",\"message\":\"\",\"reason\":\"\",\"status\":\"True\",\"type\":\"PodScheduled\"},{\"last_transition_time\":\"2026-12-17T11:58:00Z\",\"message\":\"containers with unready status: [checkout]\",\"reason\":\"ContainersNotReady\",\"status\":\"False\",\"type\":\"Ready\"}],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{\"terminated\":{\"exit_code\":1,\"finished_at\":\"2026-12-17T11:58:00Z\",\"message\":\"\",\"reason\":\"Error\",\"signal\":0,\"started_at\":\"2026-12-17T11:30:00Z\"}},\"name\":\"checkout\",\"ports\":[{\"container_port\":8080,\"name\":\"http\",\"protocol\":\"TCP\"}],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":12,\"state\":{\"waiting\":{\"message\":\"back-off 5m0s restarting failed container=checkout pod=checkout-7d9b6-x2k9p_payments\",\"reason\":\"CrashLoopBackOff\"}}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"generation\":0,\"labels\":{\"app\":\"checkout\",\"pod-template-hash\":\"7d9b6\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-01\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"checkout-7d9b6\",\"uid\":\"uid-rs-checkout\"}],\"phase\":\"Running\",\"reason\":\"\",\"restart_policy\":\"Always\"}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O2",
+        "title": "ReplicaSet owner",
+        "source": "kubernetes/replicasets",
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "checkout-7d9b6",
+          "uid": "uid-rs-checkout"
+        },
+        "resource_version": "411",
+        "captured_at": "2026-12-17T12:00:02Z",
+        "state": "captured",
+        "query": "GET owner namespace=payments name=checkout-7d9b6 expected_uid=uid-rs-checkout",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"replicasets\",\"namespace\":\"payments\",\"name\":\"checkout-7d9b6\",\"uid\":\"uid-rs-checkout\"},\"status\":\"Progressing\",\"summary\":\"Ready 0/1\",\"details\":{\"available_replicas\":0,\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"checkout\",\"ports\":[{\"container_port\":8080,\"name\":\"http\",\"protocol\":\"TCP\"}],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"desired_replicas\":1,\"generation\":0,\"observed_generation\":1,\"owners\":[{\"controller\":true,\"kind\":\"Deployment\",\"name\":\"checkout\",\"uid\":\"uid-dep-checkout\"}],\"ready_replicas\":0,\"revision\":\"7\"}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O3",
+        "title": "Deployment owner",
+        "source": "kubernetes/deployments",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "checkout",
+          "uid": "uid-dep-checkout"
+        },
+        "resource_version": "412",
+        "captured_at": "2026-12-17T12:00:03Z",
+        "state": "captured",
+        "query": "GET owner namespace=payments name=checkout expected_uid=uid-dep-checkout",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"deployments\",\"namespace\":\"payments\",\"name\":\"checkout\",\"uid\":\"uid-dep-checkout\"},\"status\":\"Progressing\",\"summary\":\"Ready 0/1 | updated 1\",\"details\":{\"available_replicas\":0,\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"checkout\",\"ports\":[{\"container_port\":8080,\"name\":\"http\",\"protocol\":\"TCP\"}],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"desired_replicas\":1,\"generation\":7,\"observed_generation\":7,\"ready_replicas\":0,\"unavailable_replicas\":1,\"updated_replicas\":1}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O4",
+        "title": "Pod events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "resource_version": "413",
+        "captured_at": "2026-12-17T12:00:04Z",
+        "state": "sampled",
+        "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-pod-checkout limit=30",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"checkout-backoff\",\"uid\":\"uid-ev-checkout\"},\"status\":\"Warning\",\"summary\":\"BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"details\":{\"count\":12,\"created_at\":\"2026-12-17T11:58:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"checkout-7d9b6-x2k9p\",\"namespace\":\"payments\",\"uid\":\"uid-pod-checkout\"},\"last_timestamp\":\"2026-12-17T11:58:00Z\",\"message\":\"Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"reason\":\"BackOff\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-checkout\",\"truncated\":false}",
+        "notes": [
+          "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
+        ]
+      },
+      {
+        "id": "O5",
+        "title": "Pod identity verification",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "resource_version": "410",
+        "captured_at": "2026-12-17T12:00:05Z",
+        "state": "captured",
+        "query": "GET pod namespace=payments name=checkout-7d9b6-x2k9p expected_uid=uid-pod-checkout",
+        "format": "json",
+        "payload": "{\"container\":\"checkout\",\"container_changed\":false,\"container_verified\":true,\"expected_uid\":\"uid-pod-checkout\",\"final_resource_version\":\"410\",\"initial_resource_version\":\"410\",\"observed_uid\":\"uid-pod-checkout\"}"
+      },
+      {
+        "id": "O6",
+        "title": "Previous logs · checkout",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "resource_version": "410",
+        "captured_at": "2026-12-17T12:00:06Z",
+        "state": "sampled",
+        "query": "GET pod/log namespace=payments name=checkout-7d9b6-x2k9p uid=uid-pod-checkout container=checkout previous=true tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "2026-12-17T11:57:58Z INFO checkout starting version=2.4.0\n2026-12-17T11:57:59Z FATAL: required setting DATABASE_URL is missing\n2026-12-17T11:57:59Z application exiting with code 1\n",
+        "notes": [
+          "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent"
+        ]
+      },
+      {
+        "id": "O7",
+        "title": "Current logs · checkout",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-7d9b6-x2k9p",
+          "uid": "uid-pod-checkout"
+        },
+        "resource_version": "410",
+        "captured_at": "2026-12-17T12:00:07Z",
+        "state": "sampled",
+        "query": "GET pod/log namespace=payments name=checkout-7d9b6-x2k9p uid=uid-pod-checkout container=checkout previous=false tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "2026-12-17T11:59:00Z INFO checkout starting version=2.4.0\n2026-12-17T11:59:01Z FATAL: required setting DATABASE_URL is missing\n",
+        "notes": [
+          "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent"
+        ]
+      }
+    ],
+    "citations": [
+      {
+        "id": "E1",
+        "observation_id": "O1",
+        "label": "Pod snapshot"
+      },
+      {
+        "id": "E2",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner"
+      },
+      {
+        "id": "E3",
+        "observation_id": "O3",
+        "label": "Deployment owner"
+      },
+      {
+        "id": "E4",
+        "observation_id": "O4",
+        "label": "Pod events"
+      },
+      {
+        "id": "E5",
+        "observation_id": "O5",
+        "label": "Pod identity verification"
+      },
+      {
+        "id": "E6",
+        "observation_id": "O6",
+        "label": "Previous logs · checkout"
+      },
+      {
+        "id": "E7",
+        "observation_id": "O7",
+        "label": "Current logs · checkout"
+      },
+      {
+        "id": "E8",
+        "observation_id": "O1",
+        "label": "Pod snapshot · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E9",
+        "observation_id": "O1",
+        "label": "Pod snapshot · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E10",
+        "observation_id": "O1",
+        "label": "Pod snapshot · owners",
+        "json_pointer": "/details/owners"
+      },
+      {
+        "id": "E11",
+        "observation_id": "O1",
+        "label": "Pod snapshot · phase",
+        "json_pointer": "/details/phase"
+      },
+      {
+        "id": "E12",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/conditions/0/reason"
+      },
+      {
+        "id": "E13",
+        "observation_id": "O1",
+        "label": "Pod snapshot · message",
+        "json_pointer": "/details/conditions/0/message"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/conditions/1/reason"
+      },
+      {
+        "id": "E15",
+        "observation_id": "O1",
+        "label": "Pod snapshot · message",
+        "json_pointer": "/details/conditions/1/message"
+      },
+      {
+        "id": "E16",
+        "observation_id": "O1",
+        "label": "Pod snapshot · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E17",
+        "observation_id": "O1",
+        "label": "Pod snapshot · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E18",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/state/waiting/reason"
+      },
+      {
+        "id": "E19",
+        "observation_id": "O1",
+        "label": "Pod snapshot · message",
+        "json_pointer": "/details/containers/0/state/waiting/message"
+      },
+      {
+        "id": "E20",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/last_state/terminated/reason"
+      },
+      {
+        "id": "E21",
+        "observation_id": "O1",
+        "label": "Pod snapshot · exit code",
+        "json_pointer": "/details/containers/0/last_state/terminated/exit_code"
+      },
+      {
+        "id": "E22",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E23",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E24",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · owners",
+        "json_pointer": "/details/owners"
+      },
+      {
+        "id": "E25",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · ready replicas",
+        "json_pointer": "/details/ready_replicas"
+      },
+      {
+        "id": "E26",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · desired replicas",
+        "json_pointer": "/details/desired_replicas"
+      },
+      {
+        "id": "E27",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E28",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E29",
+        "observation_id": "O3",
+        "label": "Deployment owner · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E30",
+        "observation_id": "O3",
+        "label": "Deployment owner · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E31",
+        "observation_id": "O3",
+        "label": "Deployment owner · ready replicas",
+        "json_pointer": "/details/ready_replicas"
+      },
+      {
+        "id": "E32",
+        "observation_id": "O3",
+        "label": "Deployment owner · desired replicas",
+        "json_pointer": "/details/desired_replicas"
+      },
+      {
+        "id": "E33",
+        "observation_id": "O3",
+        "label": "Deployment owner · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E34",
+        "observation_id": "O3",
+        "label": "Deployment owner · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E35",
+        "observation_id": "O4",
+        "label": "Pod events · summary",
+        "json_pointer": "/events/0/summary"
+      },
+      {
+        "id": "E36",
+        "observation_id": "O6",
+        "label": "Previous logs · checkout · line 2",
+        "line_start": 2,
+        "line_end": 2
+      },
+      {
+        "id": "E37",
+        "observation_id": "O6",
+        "label": "Previous logs · checkout · line 3",
+        "line_start": 3,
+        "line_end": 3
+      },
+      {
+        "id": "E38",
+        "observation_id": "O7",
+        "label": "Current logs · checkout · line 2",
+        "line_start": 2,
+        "line_end": 2
+      }
+    ],
+    "limitations": [
+      "Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read",
+      "Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available"
+    ],
+    "redactions": {
+      "secrets_redacted": 0,
+      "sensitive_keys_redacted": 0,
+      "controls_stripped": 0,
+      "truncations": 0
+    }
+  }
+}

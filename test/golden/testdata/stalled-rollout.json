@@ -1,0 +1,505 @@
+{
+  "schema_version": "kubix.bundle/v1",
+  "kubix_version": "0.3.0-golden",
+  "generated_at": "2026-12-17T12:00:08Z",
+  "untrusted_cluster_data": true,
+  "context": "prod-us",
+  "namespace": "payments",
+  "target": {
+    "kind": "deployments",
+    "namespace": "payments",
+    "name": "payments-api",
+    "uid": "uid-dep-payments"
+  },
+  "redaction_summary": {
+    "secrets_redacted": 0,
+    "sensitive_keys_redacted": 0,
+    "controls_stripped": 0,
+    "truncations": 0
+  },
+  "summary_markdown": "**Deployment investigation · payments-api**\n\n**Captured observations**\n- At capture, Deployment `payments-api` was **Progressing** (Ready 2/2 | updated 1). [E8] [E9]\n- A related event reports: ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1. [E18]\n- A related event reports: SuccessfulCreate: Created pod: payments-api-rev4-surge1. [E19]\n- A related event reports: Failed: Failed to pull image \"registry.example.internal/payments:v4.2.0\": manifest unknown. [E21]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state and bounded ReplicaSet, Pod, and Event pages are collected\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "investigation": {
+    "id": "deployment-golden-stalled-rollout",
+    "kind": "deployment",
+    "context": "prod-us",
+    "namespace": "payments",
+    "target": {
+      "kind": "deployments",
+      "namespace": "payments",
+      "name": "payments-api",
+      "uid": "uid-dep-payments"
+    },
+    "started_at": "2026-12-17T12:00:00Z",
+    "finished_at": "2026-12-17T12:00:08Z",
+    "resources": [
+      {
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "status": "Progressing",
+        "summary": "Ready 2/2 | updated 1",
+        "details": {
+          "available_replicas": 2,
+          "conditions": [
+            {
+              "last_transition_time": "2026-12-17T10:00:00Z",
+              "message": "Deployment has minimum availability.",
+              "reason": "MinimumReplicasAvailable",
+              "status": "True",
+              "type": "Available"
+            },
+            {
+              "last_transition_time": "2026-12-17T11:55:00Z",
+              "message": "ReplicaSet \"payments-api-rev4\" is progressing.",
+              "reason": "ReplicaSetUpdated",
+              "status": "True",
+              "type": "Progressing"
+            }
+          ],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/payments:v4.2.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "api",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T10:00:00Z",
+          "desired_replicas": 2,
+          "generation": 4,
+          "observed_generation": 4,
+          "ready_replicas": 2,
+          "unavailable_replicas": 1,
+          "updated_replicas": 1
+        }
+      },
+      {
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "payments-api-rev4",
+          "uid": "uid-rs-rev4"
+        },
+        "status": "Progressing",
+        "summary": "Ready 0/1",
+        "details": {
+          "available_replicas": 0,
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/payments:v4.2.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "api",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T11:55:00Z",
+          "desired_replicas": 1,
+          "generation": 0,
+          "observed_generation": 1,
+          "owners": [
+            {
+              "controller": true,
+              "kind": "Deployment",
+              "name": "payments-api",
+              "uid": "uid-dep-payments"
+            }
+          ],
+          "ready_replicas": 0,
+          "revision": "4"
+        }
+      },
+      {
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "payments-api-rev3",
+          "uid": "uid-rs-rev3"
+        },
+        "status": "Ready",
+        "summary": "Ready 2/2",
+        "details": {
+          "available_replicas": 2,
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/payments:v4.1.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "api",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T10:00:00Z",
+          "desired_replicas": 2,
+          "generation": 0,
+          "observed_generation": 1,
+          "owners": [
+            {
+              "controller": true,
+              "kind": "Deployment",
+              "name": "payments-api",
+              "uid": "uid-dep-payments"
+            }
+          ],
+          "ready_replicas": 2,
+          "revision": "3"
+        }
+      },
+      {
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "payments-api-rev4-surge1",
+          "uid": "uid-pod-surge-1"
+        },
+        "status": "ImagePullBackOff",
+        "summary": "Ready 0/1 | restarts 0 | node worker-02",
+        "details": {
+          "conditions": [],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/payments:v4.2.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "api",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 0,
+              "state": {
+                "waiting": {
+                  "message": "Back-off pulling image \"registry.example.internal/payments:v4.2.0\"",
+                  "reason": "ImagePullBackOff"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-17T11:55:00Z",
+          "generation": 0,
+          "labels": {
+            "app": "payments-api",
+            "pod-template-hash": "rev4"
+          },
+          "labels_truncated": false,
+          "message": "",
+          "node_name": "worker-02",
+          "owners": [
+            {
+              "controller": true,
+              "kind": "ReplicaSet",
+              "name": "payments-api-rev4",
+              "uid": "uid-rs-rev4"
+            }
+          ],
+          "phase": "Pending",
+          "reason": "",
+          "restart_policy": ""
+        }
+      }
+    ],
+    "observations": [
+      {
+        "id": "O1",
+        "title": "Deployment snapshot",
+        "source": "kubernetes/deployments",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "resource_version": "610",
+        "captured_at": "2026-12-17T12:00:01Z",
+        "state": "captured",
+        "query": "GET deployment namespace=payments name=payments-api expected_uid=uid-dep-payments",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"deployments\",\"namespace\":\"payments\",\"name\":\"payments-api\",\"uid\":\"uid-dep-payments\"},\"status\":\"Progressing\",\"summary\":\"Ready 2/2 | updated 1\",\"details\":{\"available_replicas\":2,\"conditions\":[{\"last_transition_time\":\"2026-12-17T10:00:00Z\",\"message\":\"Deployment has minimum availability.\",\"reason\":\"MinimumReplicasAvailable\",\"status\":\"True\",\"type\":\"Available\"},{\"last_transition_time\":\"2026-12-17T11:55:00Z\",\"message\":\"ReplicaSet \\\"payments-api-rev4\\\" is progressing.\",\"reason\":\"ReplicaSetUpdated\",\"status\":\"True\",\"type\":\"Progressing\"}],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T10:00:00Z\",\"desired_replicas\":2,\"generation\":4,\"observed_generation\":4,\"ready_replicas\":2,\"unavailable_replicas\":1,\"updated_replicas\":1}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O2",
+        "title": "Deployment events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "resource_version": "615",
+        "captured_at": "2026-12-17T12:00:02Z",
+        "state": "sampled",
+        "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-dep-payments limit=30",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-dep-scale\",\"uid\":\"uid-ev-dep-1\"},\"status\":\"Normal\",\"summary\":\"ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Deployment\",\"name\":\"payments-api\",\"namespace\":\"payments\",\"uid\":\"uid-dep-payments\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Scaled up replica set payments-api-rev4 to 1\",\"reason\":\"ScalingReplicaSet\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-dep-payments\",\"truncated\":false}",
+        "notes": [
+          "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
+        ]
+      },
+      {
+        "id": "O3",
+        "title": "Owned ReplicaSets",
+        "source": "kubernetes/replicasets",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "resource_version": "613",
+        "captured_at": "2026-12-17T12:00:03Z",
+        "state": "sampled",
+        "query": "LIST replicasets namespace=payments label_selector=app=payments-api limit=50",
+        "format": "json",
+        "payload": "{\"matched_count\":2,\"replicasets\":[{\"ref\":{\"kind\":\"replicasets\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"},\"status\":\"Progressing\",\"summary\":\"Ready 0/1\",\"details\":{\"available_replicas\":0,\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"desired_replicas\":1,\"generation\":0,\"observed_generation\":1,\"owners\":[{\"controller\":true,\"kind\":\"Deployment\",\"name\":\"payments-api\",\"uid\":\"uid-dep-payments\"}],\"ready_replicas\":0,\"revision\":\"4\"}},{\"ref\":{\"kind\":\"replicasets\",\"namespace\":\"payments\",\"name\":\"payments-api-rev3\",\"uid\":\"uid-rs-rev3\"},\"status\":\"Ready\",\"summary\":\"Ready 2/2\",\"details\":{\"available_replicas\":2,\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.1.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T10:00:00Z\",\"desired_replicas\":2,\"generation\":0,\"observed_generation\":1,\"owners\":[{\"controller\":true,\"kind\":\"Deployment\",\"name\":\"payments-api\",\"uid\":\"uid-dep-payments\"}],\"ready_replicas\":2,\"revision\":\"3\"}}],\"truncated\":false}"
+      },
+      {
+        "id": "O4",
+        "title": "Newest ReplicaSet events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "payments-api-rev4",
+          "uid": "uid-rs-rev4"
+        },
+        "resource_version": "615",
+        "captured_at": "2026-12-17T12:00:04Z",
+        "state": "sampled",
+        "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-rs-rev4 limit=30",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-rs-create\",\"uid\":\"uid-ev-rs-1\"},\"status\":\"Normal\",\"summary\":\"SuccessfulCreate: Created pod: payments-api-rev4-surge1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"namespace\":\"payments\",\"uid\":\"uid-rs-rev4\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Created pod: payments-api-rev4-surge1\",\"reason\":\"SuccessfulCreate\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-rs-rev4\",\"truncated\":false}",
+        "notes": [
+          "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
+        ]
+      },
+      {
+        "id": "O5",
+        "title": "Deployment child Pods",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "resource_version": "614",
+        "captured_at": "2026-12-17T12:00:05Z",
+        "state": "sampled",
+        "query": "LIST pods namespace=payments label_selector=app=payments-api,pod-template-hash=rev4 limit=50",
+        "format": "json",
+        "payload": "{\"owned_count\":1,\"pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4-surge1\",\"uid\":\"uid-pod-surge-1\"},\"status\":\"ImagePullBackOff\",\"summary\":\"Ready 0/1 | restarts 0 | node worker-02\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{\"waiting\":{\"message\":\"Back-off pulling image \\\"registry.example.internal/payments:v4.2.0\\\"\",\"reason\":\"ImagePullBackOff\"}}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"generation\":0,\"labels\":{\"app\":\"payments-api\",\"pod-template-hash\":\"rev4\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"}],\"phase\":\"Pending\",\"reason\":\"\",\"restart_policy\":\"\"}}],\"truncated\":false,\"unhealthy_count\":1}"
+      },
+      {
+        "id": "O6",
+        "title": "Child Pod events · payments-api-rev4-surge1",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "payments-api-rev4-surge1",
+          "uid": "uid-pod-surge-1"
+        },
+        "resource_version": "615",
+        "captured_at": "2026-12-17T12:00:06Z",
+        "state": "sampled",
+        "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-pod-surge-1 limit=30",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-surge-pull\",\"uid\":\"uid-ev-surge-1\"},\"status\":\"Warning\",\"summary\":\"Failed: Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"details\":{\"count\":4,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"payments-api-rev4-surge1\",\"namespace\":\"payments\",\"uid\":\"uid-pod-surge-1\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"reason\":\"Failed\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-surge-1\",\"truncated\":false}",
+        "notes": [
+          "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
+        ]
+      },
+      {
+        "id": "O7",
+        "title": "Deployment identity verification",
+        "source": "kubernetes/deployments",
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-payments"
+        },
+        "resource_version": "610",
+        "captured_at": "2026-12-17T12:00:07Z",
+        "state": "captured",
+        "query": "GET deployment namespace=payments name=payments-api expected_uid=uid-dep-payments",
+        "format": "json",
+        "payload": "{\"expected_uid\":\"uid-dep-payments\",\"final_resource_version\":\"610\",\"initial_resource_version\":\"610\",\"observed_uid\":\"uid-dep-payments\"}"
+      }
+    ],
+    "citations": [
+      {
+        "id": "E1",
+        "observation_id": "O1",
+        "label": "Deployment snapshot"
+      },
+      {
+        "id": "E2",
+        "observation_id": "O2",
+        "label": "Deployment events"
+      },
+      {
+        "id": "E3",
+        "observation_id": "O3",
+        "label": "Owned ReplicaSets"
+      },
+      {
+        "id": "E4",
+        "observation_id": "O4",
+        "label": "Newest ReplicaSet events"
+      },
+      {
+        "id": "E5",
+        "observation_id": "O5",
+        "label": "Deployment child Pods"
+      },
+      {
+        "id": "E6",
+        "observation_id": "O6",
+        "label": "Child Pod events · payments-api-rev4-surge1"
+      },
+      {
+        "id": "E7",
+        "observation_id": "O7",
+        "label": "Deployment identity verification"
+      },
+      {
+        "id": "E8",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E9",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E10",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · ready replicas",
+        "json_pointer": "/details/ready_replicas"
+      },
+      {
+        "id": "E11",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · desired replicas",
+        "json_pointer": "/details/desired_replicas"
+      },
+      {
+        "id": "E12",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · reason",
+        "json_pointer": "/details/conditions/0/reason"
+      },
+      {
+        "id": "E13",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · message",
+        "json_pointer": "/details/conditions/0/message"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · reason",
+        "json_pointer": "/details/conditions/1/reason"
+      },
+      {
+        "id": "E15",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · message",
+        "json_pointer": "/details/conditions/1/message"
+      },
+      {
+        "id": "E16",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E17",
+        "observation_id": "O1",
+        "label": "Deployment snapshot · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E18",
+        "observation_id": "O2",
+        "label": "Deployment events · summary",
+        "json_pointer": "/events/0/summary"
+      },
+      {
+        "id": "E19",
+        "observation_id": "O4",
+        "label": "Newest ReplicaSet events · summary",
+        "json_pointer": "/events/0/summary"
+      },
+      {
+        "id": "E20",
+        "observation_id": "O5",
+        "label": "Deployment child Pods · unhealthy count",
+        "json_pointer": "/unhealthy_count"
+      },
+      {
+        "id": "E21",
+        "observation_id": "O6",
+        "label": "Child Pod events · payments-api-rev4-surge1 · summary",
+        "json_pointer": "/events/0/summary"
+      }
+    ],
+    "limitations": [
+      "Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read",
+      "Only current sanitized workload state and bounded ReplicaSet, Pod, and Event pages are collected"
+    ],
+    "redactions": {
+      "secrets_redacted": 0,
+      "sensitive_keys_redacted": 0,
+      "controls_stripped": 0,
+      "truncations": 0
+    }
+  }
+}

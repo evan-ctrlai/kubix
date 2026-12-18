@@ -442,10 +442,12 @@ func boundedLogPayloadWithStats(raw string, observation *core.Observation) (stri
 		observation.Notes = append(observation.Notes, "Server returned more than 100 lines; extra lines were discarded")
 		stats.Truncations++
 	}
-	if len(payload) > logBytes {
-		payload, _ = redact.TruncateUTF8String(payload, logBytes, "")
+	if sanitized, truncated := redact.TruncateUTF8String(payload, logBytes, ""); truncated {
+		payload = sanitized
 		observation.Notes = append(observation.Notes, "Redacted log text exceeded 16 KB; extra content was discarded")
 		stats.Truncations++
+	} else {
+		payload = sanitized
 	}
 	return payload, stats
 }

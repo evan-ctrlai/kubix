@@ -1,0 +1,630 @@
+{
+  "schema_version": "kubix.bundle/v1",
+  "kubix_version": "0.3.0-golden",
+  "generated_at": "2026-12-17T12:00:09Z",
+  "untrusted_cluster_data": true,
+  "context": "prod-us",
+  "namespace": "batch",
+  "target": {
+    "kind": "pods",
+    "namespace": "batch",
+    "name": "nightly-rollup-9f4c2",
+    "uid": "uid-pod-oom"
+  },
+  "redaction_summary": {
+    "secrets_redacted": 0,
+    "sensitive_keys_redacted": 0,
+    "controls_stripped": 0,
+    "truncations": 0
+  },
+  "summary_markdown": "**CrashLoop investigation · nightly-rollup-9f4c2**\n\n**Captured observations**\n- At capture, pod `nightly-rollup-9f4c2` was **OOMKilled**. [E9]\n- Container `worker` has 3 restarts [E13]; current termination: OOMKilled [E15] (exit 137) [E16]; memory limit: 128Mi [E19].\n- Node `node-mem-01` was **Ready** (CPU 4 | memory 16Gi). [E32] [E33]\n- Node condition `MemoryPressure=True` (KubeletHasInsufficientMemory). [E37]\n- Previous logs · worker report: `2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit`. [E39]\n- Current logs · worker report: `2026-12-17T11:57:00Z INFO loading partition 2026-12-17`. [E40]\n- Captured owning Job `nightly-rollup-20261217`: Succeeded 0/1 | active 0 | failed 3. [E21]\n- Captured owning CronJob `nightly-rollup`: Schedule 0 2 * * * | active 0. [E30]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "investigation": {
+    "id": "pod-golden-oomkilled",
+    "kind": "pod",
+    "context": "prod-us",
+    "namespace": "batch",
+    "target": {
+      "kind": "pods",
+      "namespace": "batch",
+      "name": "nightly-rollup-9f4c2",
+      "uid": "uid-pod-oom"
+    },
+    "started_at": "2026-12-17T12:00:00Z",
+    "finished_at": "2026-12-17T12:00:09Z",
+    "resources": [
+      {
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "status": "OOMKilled",
+        "summary": "Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled",
+        "details": {
+          "conditions": [],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/rollup:1.9.0",
+              "kind": "regular",
+              "last_state": {
+                "terminated": {
+                  "exit_code": 137,
+                  "finished_at": "2026-12-17T11:57:00Z",
+                  "message": "",
+                  "reason": "OOMKilled",
+                  "signal": 0,
+                  "started_at": "2026-12-17T11:45:00Z"
+                }
+              },
+              "name": "worker",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {
+                  "cpu": "500m",
+                  "memory": "128Mi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "64Mi"
+                }
+              },
+              "restart_count": 3,
+              "state": {
+                "terminated": {
+                  "exit_code": 137,
+                  "finished_at": "2026-12-17T11:57:00Z",
+                  "message": "",
+                  "reason": "OOMKilled",
+                  "signal": 0,
+                  "started_at": "2026-12-17T11:45:00Z"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-17T11:45:00Z",
+          "generation": 0,
+          "labels": {
+            "job-name": "nightly-rollup-20261217"
+          },
+          "labels_truncated": false,
+          "message": "",
+          "node_name": "node-mem-01",
+          "owners": [
+            {
+              "controller": true,
+              "kind": "Job",
+              "name": "nightly-rollup-20261217",
+              "uid": "uid-job-rollup"
+            }
+          ],
+          "phase": "Failed",
+          "reason": "",
+          "restart_policy": "OnFailure"
+        }
+      },
+      {
+        "ref": {
+          "kind": "jobs",
+          "namespace": "batch",
+          "name": "nightly-rollup-20261217",
+          "uid": "uid-job-rollup"
+        },
+        "status": "Failed",
+        "summary": "Succeeded 0/1 | active 0 | failed 3",
+        "details": {
+          "active": 0,
+          "backoff_limit": 3,
+          "completions": 1,
+          "conditions": [],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/rollup:1.9.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "worker",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {
+                  "cpu": "500m",
+                  "memory": "128Mi"
+                },
+                "requests": {
+                  "cpu": "250m",
+                  "memory": "64Mi"
+                }
+              },
+              "restart_count": 0,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T11:45:00Z",
+          "failed": 3,
+          "owners": [
+            {
+              "controller": true,
+              "kind": "CronJob",
+              "name": "nightly-rollup",
+              "uid": "uid-cj-rollup"
+            }
+          ],
+          "succeeded": 0
+        }
+      },
+      {
+        "ref": {
+          "kind": "cronjobs",
+          "namespace": "batch",
+          "name": "nightly-rollup",
+          "uid": "uid-cj-rollup"
+        },
+        "status": "Active",
+        "summary": "Schedule 0 2 * * * | active 0",
+        "details": {
+          "active_jobs": 0,
+          "concurrency_policy": "Forbid",
+          "created_at": "2026-12-17T11:45:00Z",
+          "last_schedule_time": "2026-12-17T11:45:00Z",
+          "schedule": "0 2 * * *"
+        }
+      },
+      {
+        "ref": {
+          "kind": "nodes",
+          "namespace": "",
+          "name": "node-mem-01",
+          "uid": "uid-node-mem-01"
+        },
+        "status": "Ready",
+        "summary": "CPU 4 | memory 16Gi",
+        "details": {
+          "allocatable": {
+            "cpu": "3800m",
+            "memory": "15Gi",
+            "pods": "110"
+          },
+          "capacity": {
+            "cpu": "4",
+            "memory": "16Gi",
+            "pods": "110"
+          },
+          "conditions": [
+            {
+              "last_transition_time": "2026-12-17T11:45:00Z",
+              "message": "",
+              "reason": "KubeletReady",
+              "status": "True",
+              "type": "Ready"
+            },
+            {
+              "last_transition_time": "2026-12-17T11:57:00Z",
+              "message": "kubelet has insufficient memory available",
+              "reason": "KubeletHasInsufficientMemory",
+              "status": "True",
+              "type": "MemoryPressure"
+            }
+          ],
+          "created_at": "2026-12-17T11:45:00Z",
+          "kubelet_version": "v1.32.1",
+          "taints": [],
+          "unschedulable": false
+        }
+      }
+    ],
+    "observations": [
+      {
+        "id": "O1",
+        "title": "Pod snapshot",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "resource_version": "510",
+        "captured_at": "2026-12-17T12:00:01Z",
+        "state": "captured",
+        "query": "GET pod namespace=batch name=nightly-rollup-9f4c2 expected_uid=uid-pod-oom",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"pods\",\"namespace\":\"batch\",\"name\":\"nightly-rollup-9f4c2\",\"uid\":\"uid-pod-oom\"},\"status\":\"OOMKilled\",\"summary\":\"Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/rollup:1.9.0\",\"kind\":\"regular\",\"last_state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}},\"name\":\"worker\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"},\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"}},\"restart_count\":3,\"state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}}}],\"created_at\":\"2026-12-17T11:45:00Z\",\"generation\":0,\"labels\":{\"job-name\":\"nightly-rollup-20261217\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"node-mem-01\",\"owners\":[{\"controller\":true,\"kind\":\"Job\",\"name\":\"nightly-rollup-20261217\",\"uid\":\"uid-job-rollup\"}],\"phase\":\"Failed\",\"reason\":\"\",\"restart_policy\":\"OnFailure\"}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O2",
+        "title": "Job owner",
+        "source": "kubernetes/jobs",
+        "ref": {
+          "kind": "jobs",
+          "namespace": "batch",
+          "name": "nightly-rollup-20261217",
+          "uid": "uid-job-rollup"
+        },
+        "resource_version": "511",
+        "captured_at": "2026-12-17T12:00:02Z",
+        "state": "captured",
+        "query": "GET owner namespace=batch name=nightly-rollup-20261217 expected_uid=uid-job-rollup",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"jobs\",\"namespace\":\"batch\",\"name\":\"nightly-rollup-20261217\",\"uid\":\"uid-job-rollup\"},\"status\":\"Failed\",\"summary\":\"Succeeded 0/1 | active 0 | failed 3\",\"details\":{\"active\":0,\"backoff_limit\":3,\"completions\":1,\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/rollup:1.9.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"worker\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"},\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"}},\"restart_count\":0,\"state\":{}}],\"created_at\":\"2026-12-17T11:45:00Z\",\"failed\":3,\"owners\":[{\"controller\":true,\"kind\":\"CronJob\",\"name\":\"nightly-rollup\",\"uid\":\"uid-cj-rollup\"}],\"succeeded\":0}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O3",
+        "title": "CronJob owner",
+        "source": "kubernetes/cronjobs",
+        "ref": {
+          "kind": "cronjobs",
+          "namespace": "batch",
+          "name": "nightly-rollup",
+          "uid": "uid-cj-rollup"
+        },
+        "resource_version": "512",
+        "captured_at": "2026-12-17T12:00:03Z",
+        "state": "captured",
+        "query": "GET owner namespace=batch name=nightly-rollup expected_uid=uid-cj-rollup",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"cronjobs\",\"namespace\":\"batch\",\"name\":\"nightly-rollup\",\"uid\":\"uid-cj-rollup\"},\"status\":\"Active\",\"summary\":\"Schedule 0 2 * * * | active 0\",\"details\":{\"active_jobs\":0,\"concurrency_policy\":\"Forbid\",\"created_at\":\"2026-12-17T11:45:00Z\",\"last_schedule_time\":\"2026-12-17T11:45:00Z\",\"schedule\":\"0 2 * * *\"}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O4",
+        "title": "Pod events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "resource_version": "514",
+        "captured_at": "2026-12-17T12:00:04Z",
+        "state": "sampled",
+        "query": "LIST events namespace=batch field_selector=involvedObject.uid=uid-pod-oom limit=30",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"batch\",\"name\":\"oom-ev-1\",\"uid\":\"uid-ev-oom\"},\"status\":\"Warning\",\"summary\":\"OOMKilling: Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"details\":{\"count\":3,\"created_at\":\"2026-12-17T11:57:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"nightly-rollup-9f4c2\",\"namespace\":\"batch\",\"uid\":\"uid-pod-oom\"},\"last_timestamp\":\"2026-12-17T11:57:00Z\",\"message\":\"Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"reason\":\"OOMKilling\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-oom\",\"truncated\":false}",
+        "notes": [
+          "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
+        ]
+      },
+      {
+        "id": "O5",
+        "title": "Assigned Node · node-mem-01",
+        "source": "kubernetes/nodes",
+        "ref": {
+          "kind": "nodes",
+          "namespace": "",
+          "name": "node-mem-01",
+          "uid": "uid-node-mem-01"
+        },
+        "resource_version": "513",
+        "captured_at": "2026-12-17T12:00:05Z",
+        "state": "captured",
+        "query": "GET node name=node-mem-01",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"nodes\",\"namespace\":\"\",\"name\":\"node-mem-01\",\"uid\":\"uid-node-mem-01\"},\"status\":\"Ready\",\"summary\":\"CPU 4 | memory 16Gi\",\"details\":{\"allocatable\":{\"cpu\":\"3800m\",\"memory\":\"15Gi\",\"pods\":\"110\"},\"capacity\":{\"cpu\":\"4\",\"memory\":\"16Gi\",\"pods\":\"110\"},\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:45:00Z\",\"message\":\"\",\"reason\":\"KubeletReady\",\"status\":\"True\",\"type\":\"Ready\"},{\"last_transition_time\":\"2026-12-17T11:57:00Z\",\"message\":\"kubelet has insufficient memory available\",\"reason\":\"KubeletHasInsufficientMemory\",\"status\":\"True\",\"type\":\"MemoryPressure\"}],\"created_at\":\"2026-12-17T11:45:00Z\",\"kubelet_version\":\"v1.32.1\",\"taints\":[],\"unschedulable\":false}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O6",
+        "title": "Pod identity verification",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "resource_version": "510",
+        "captured_at": "2026-12-17T12:00:06Z",
+        "state": "captured",
+        "query": "GET pod namespace=batch name=nightly-rollup-9f4c2 expected_uid=uid-pod-oom",
+        "format": "json",
+        "payload": "{\"container\":\"worker\",\"container_changed\":false,\"container_verified\":true,\"expected_uid\":\"uid-pod-oom\",\"final_resource_version\":\"510\",\"initial_resource_version\":\"510\",\"observed_uid\":\"uid-pod-oom\"}"
+      },
+      {
+        "id": "O7",
+        "title": "Previous logs · worker",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "resource_version": "510",
+        "captured_at": "2026-12-17T12:00:07Z",
+        "state": "sampled",
+        "query": "GET pod/log namespace=batch name=nightly-rollup-9f4c2 uid=uid-pod-oom container=worker previous=true tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "2026-12-17T11:56:50Z INFO loading partition 2026-12-17\n2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit\n",
+        "notes": [
+          "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent",
+          "Selected container was in a failed/terminated state rather than CrashLoopBackOff at capture time"
+        ]
+      },
+      {
+        "id": "O8",
+        "title": "Current logs · worker",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "batch",
+          "name": "nightly-rollup-9f4c2",
+          "uid": "uid-pod-oom"
+        },
+        "resource_version": "510",
+        "captured_at": "2026-12-17T12:00:08Z",
+        "state": "sampled",
+        "query": "GET pod/log namespace=batch name=nightly-rollup-9f4c2 uid=uid-pod-oom container=worker previous=false tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "2026-12-17T11:57:00Z INFO loading partition 2026-12-17\n",
+        "notes": [
+          "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent",
+          "Selected container was in a failed/terminated state rather than CrashLoopBackOff at capture time"
+        ]
+      }
+    ],
+    "citations": [
+      {
+        "id": "E1",
+        "observation_id": "O1",
+        "label": "Pod snapshot"
+      },
+      {
+        "id": "E2",
+        "observation_id": "O2",
+        "label": "Job owner"
+      },
+      {
+        "id": "E3",
+        "observation_id": "O3",
+        "label": "CronJob owner"
+      },
+      {
+        "id": "E4",
+        "observation_id": "O4",
+        "label": "Pod events"
+      },
+      {
+        "id": "E5",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01"
+      },
+      {
+        "id": "E6",
+        "observation_id": "O6",
+        "label": "Pod identity verification"
+      },
+      {
+        "id": "E7",
+        "observation_id": "O7",
+        "label": "Previous logs · worker"
+      },
+      {
+        "id": "E8",
+        "observation_id": "O8",
+        "label": "Current logs · worker"
+      },
+      {
+        "id": "E9",
+        "observation_id": "O1",
+        "label": "Pod snapshot · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E10",
+        "observation_id": "O1",
+        "label": "Pod snapshot · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E11",
+        "observation_id": "O1",
+        "label": "Pod snapshot · owners",
+        "json_pointer": "/details/owners"
+      },
+      {
+        "id": "E12",
+        "observation_id": "O1",
+        "label": "Pod snapshot · phase",
+        "json_pointer": "/details/phase"
+      },
+      {
+        "id": "E13",
+        "observation_id": "O1",
+        "label": "Pod snapshot · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O1",
+        "label": "Pod snapshot · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E15",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/state/terminated/reason"
+      },
+      {
+        "id": "E16",
+        "observation_id": "O1",
+        "label": "Pod snapshot · exit code",
+        "json_pointer": "/details/containers/0/state/terminated/exit_code"
+      },
+      {
+        "id": "E17",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/last_state/terminated/reason"
+      },
+      {
+        "id": "E18",
+        "observation_id": "O1",
+        "label": "Pod snapshot · exit code",
+        "json_pointer": "/details/containers/0/last_state/terminated/exit_code"
+      },
+      {
+        "id": "E19",
+        "observation_id": "O1",
+        "label": "Pod snapshot · memory",
+        "json_pointer": "/details/containers/0/resources/limits/memory"
+      },
+      {
+        "id": "E20",
+        "observation_id": "O2",
+        "label": "Job owner · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E21",
+        "observation_id": "O2",
+        "label": "Job owner · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E22",
+        "observation_id": "O2",
+        "label": "Job owner · owners",
+        "json_pointer": "/details/owners"
+      },
+      {
+        "id": "E23",
+        "observation_id": "O2",
+        "label": "Job owner · succeeded",
+        "json_pointer": "/details/succeeded"
+      },
+      {
+        "id": "E24",
+        "observation_id": "O2",
+        "label": "Job owner · failed",
+        "json_pointer": "/details/failed"
+      },
+      {
+        "id": "E25",
+        "observation_id": "O2",
+        "label": "Job owner · completions",
+        "json_pointer": "/details/completions"
+      },
+      {
+        "id": "E26",
+        "observation_id": "O2",
+        "label": "Job owner · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E27",
+        "observation_id": "O2",
+        "label": "Job owner · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E28",
+        "observation_id": "O2",
+        "label": "Job owner · memory",
+        "json_pointer": "/details/containers/0/resources/limits/memory"
+      },
+      {
+        "id": "E29",
+        "observation_id": "O3",
+        "label": "CronJob owner · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E30",
+        "observation_id": "O3",
+        "label": "CronJob owner · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E31",
+        "observation_id": "O4",
+        "label": "Pod events · summary",
+        "json_pointer": "/events/0/summary"
+      },
+      {
+        "id": "E32",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E33",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E34",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · unschedulable",
+        "json_pointer": "/details/unschedulable"
+      },
+      {
+        "id": "E35",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · reason",
+        "json_pointer": "/details/conditions/0/reason"
+      },
+      {
+        "id": "E36",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · message",
+        "json_pointer": "/details/conditions/0/message"
+      },
+      {
+        "id": "E37",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · reason",
+        "json_pointer": "/details/conditions/1/reason"
+      },
+      {
+        "id": "E38",
+        "observation_id": "O5",
+        "label": "Assigned Node · node-mem-01 · message",
+        "json_pointer": "/details/conditions/1/message"
+      },
+      {
+        "id": "E39",
+        "observation_id": "O7",
+        "label": "Previous logs · worker · line 2",
+        "line_start": 2,
+        "line_end": 2
+      },
+      {
+        "id": "E40",
+        "observation_id": "O8",
+        "label": "Current logs · worker · line 1",
+        "line_start": 1,
+        "line_end": 1
+      }
+    ],
+    "limitations": [
+      "Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read",
+      "Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available"
+    ],
+    "redactions": {
+      "secrets_redacted": 0,
+      "sensitive_keys_redacted": 0,
+      "controls_stripped": 0,
+      "truncations": 0
+    }
+  }
+}
