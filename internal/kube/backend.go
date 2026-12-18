@@ -101,9 +101,9 @@ func (b *Backend) Namespace() string   { return b.namespace }
 
 func (b *Backend) scope(kind, namespace string) (string, error) {
 	switch kind {
-	case "pods", "deployments", "replicasets", "services", "endpointslices", "events", "nodes":
+	case "pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "services", "endpointslices", "events", "nodes":
 	default:
-		return "", errors.New("allowed kinds: pods, deployments, replicasets, services, endpointslices, events, nodes")
+		return "", errors.New("allowed kinds: pods, deployments, replicasets, statefulsets, daemonsets, jobs, services, endpointslices, events, nodes")
 	}
 	if namespace == "" {
 		namespace = b.namespace
@@ -199,6 +199,33 @@ func (b *Backend) listResourcesPage(ctx context.Context, kind, namespace, query 
 		continuation, fetched = list.Continue, len(list.Items)
 		for i := 0; i < min(len(list.Items), limit); i++ {
 			resources = append(resources, replicaSetResource(&list.Items[i]))
+		}
+	case "statefulsets":
+		list, readErr := b.client.AppsV1().StatefulSets(scope).List(ctx, opts)
+		if readErr != nil {
+			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+		}
+		continuation, fetched = list.Continue, len(list.Items)
+		for i := 0; i < min(len(list.Items), limit); i++ {
+			resources = append(resources, statefulSetResource(&list.Items[i]))
+		}
+	case "daemonsets":
+		list, readErr := b.client.AppsV1().DaemonSets(scope).List(ctx, opts)
+		if readErr != nil {
+			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+		}
+		continuation, fetched = list.Continue, len(list.Items)
+		for i := 0; i < min(len(list.Items), limit); i++ {
+			resources = append(resources, daemonSetResource(&list.Items[i]))
+		}
+	case "jobs":
+		list, readErr := b.client.BatchV1().Jobs(scope).List(ctx, opts)
+		if readErr != nil {
+			return core.ResourcePage{Result: resourcePageFailure(readErr)}
+		}
+		continuation, fetched = list.Continue, len(list.Items)
+		for i := 0; i < min(len(list.Items), limit); i++ {
+			resources = append(resources, jobResource(&list.Items[i]))
 		}
 	case "services":
 		list, readErr := b.client.CoreV1().Services(scope).List(ctx, opts)
@@ -303,6 +330,24 @@ func (b *Backend) GetResource(ctx context.Context, kind, namespace, name string)
 			return failure(tool, readErr)
 		}
 		resource = replicaSetResource(obj)
+	case "statefulsets":
+		obj, readErr := b.client.AppsV1().StatefulSets(scope).Get(ctx, name, metav1.GetOptions{})
+		if readErr != nil {
+			return failure(tool, readErr)
+		}
+		resource = statefulSetResource(obj)
+	case "daemonsets":
+		obj, readErr := b.client.AppsV1().DaemonSets(scope).Get(ctx, name, metav1.GetOptions{})
+		if readErr != nil {
+			return failure(tool, readErr)
+		}
+		resource = daemonSetResource(obj)
+	case "jobs":
+		obj, readErr := b.client.BatchV1().Jobs(scope).Get(ctx, name, metav1.GetOptions{})
+		if readErr != nil {
+			return failure(tool, readErr)
+		}
+		resource = jobResource(obj)
 	case "services":
 		obj, readErr := b.client.CoreV1().Services(scope).Get(ctx, name, metav1.GetOptions{})
 		if readErr != nil {

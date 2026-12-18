@@ -16,12 +16,15 @@ import (
 const MaxToolChars = 24000
 const MaxContextChars = 96000
 
-var allowedKinds = map[string]bool{"pods": true, "deployments": true, "services": true, "endpointslices": true, "events": true, "nodes": true}
+var allowedKinds = map[string]bool{
+	"pods": true, "deployments": true, "statefulsets": true, "daemonsets": true, "jobs": true,
+	"services": true, "endpointslices": true, "events": true, "nodes": true,
+}
 
 func toolDefinitions() []ToolDefinition {
 	stringType := func() map[string]any { return map[string]any{"type": "string"} }
 	namespace := map[string]any{"type": []string{"string", "null"}, "maxLength": 63}
-	kind := map[string]any{"type": "string", "enum": []string{"pods", "deployments", "services", "endpointslices", "events", "nodes"}}
+	kind := map[string]any{"type": "string", "enum": []string{"pods", "deployments", "statefulsets", "daemonsets", "jobs", "services", "endpointslices", "events", "nodes"}}
 	definitions := []struct {
 		name, description string
 		properties        map[string]any

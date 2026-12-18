@@ -92,6 +92,56 @@ func TestFastPathEdgeCases(t *testing.T) {
 	}
 }
 
+func TestCloudSaaSTokensAndRedactionStats(t *testing.T) {
+	// Assemble synthetic test fixtures dynamically so static secret scanners do not
+	// mistake unit test strings for real credentials.
+	aws := "AKIA" + "IOSFODNN7EXAMPLE"
+	gh := "ghp_" + "1234567890abcdefghijklmnop"
+	ghpat := "github_pat_" + "11AAAAAA0123456789abcdefg"
+	slack := "xoxb-" + "1234567890-abcdef123456"
+	stripe := "sk_" + "live_" + "51AbCdEfGhIjKlMnOpQrStUv"
+	google := "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"
+
+	input := strings.Join([]string{
+		"aws=" + aws,
+		"gh=" + gh,
+		"ghpat=" + ghpat,
+		"slack=" + slack,
+		"stripe=" + stripe,
+		"google=" + google,
+		"Cookie: session=abc123; csrf=xyz",
+		"Set-Cookie: sid=deadbeef; HttpOnly",
+		"https://bucket.s3.amazonaws.com/file?X-Amz-Signature=deadbeef1234&sig=secret999",
+		"\x1b[31mwarn\x1b[0m",
+	}, "\n")
+	out, stats := TextWithStats(input, 16000)
+	for _, secret := range []string{
+		aws, gh, ghpat, slack, stripe, google,
+		"session=abc123",
+		"sid=deadbeef",
+		"deadbeef1234",
+		"secret999",
+	} {
+		if strings.Contains(out, secret) {
+			t.Errorf("cloud/SaaS secret leaked: %s\nin output:\n%s", secret, out)
+		}
+	}
+	if stats.SecretsRedacted < 9 {
+		t.Fatalf("expected >= 9 secrets counted, got %+v", stats)
+	}
+	if stats.ControlsStripped < 2 {
+		t.Fatalf("expected >= 2 ANSI controls counted, got %+v", stats)
+	}
+
+	_, valStats := ValueWithStats(map[string]any{
+		"api_key": "raw-val",
+		"note":    gh,
+	}, 1000)
+	if valStats.SensitiveKeysRedacted != 1 || valStats.SecretsRedacted != 1 || valStats.Total() != 2 {
+		t.Fatalf("unexpected ValueWithStats counts: %+v", valStats)
+	}
+}
+
 func BenchmarkRedactTextPlain(b *testing.B) {
 	sample := "2026-12-17T22:41:02Z INFO server listening on :8080 namespace=kubix-test-alpha pod=orders-web ready=1/1"
 	b.ReportAllocs()

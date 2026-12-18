@@ -275,17 +275,17 @@ func TestEmptyAnswerPreservesKindAndRefresh(t *testing.T) {
 	press(m, "esc")
 	runCommand(t, m, press(m, "K"))
 	runCommand(t, m, press(m, "K"))
-	if m.kind != "services" {
+	if m.kind != "statefulsets" {
 		t.Fatal("resource kind did not cycle")
 	}
 	press(m, "/")
 	m.prompt.SetValue("Why is checkout failing?")
 	runCommand(t, m, press(m, "enter"))
-	if len(m.resources) != 2 || m.kind != "services" {
+	if len(m.resources) != 2 || m.kind != "statefulsets" {
 		t.Fatal("empty answer erased browser")
 	}
 	runCommand(t, m, press(m, "ctrl+r"))
-	if b.listCalls[len(b.listCalls)-1] != "services" {
+	if b.listCalls[len(b.listCalls)-1] != "statefulsets" {
 		t.Fatal("refresh lost chosen kind")
 	}
 }
@@ -419,7 +419,7 @@ func TestMouseSelectionControlsAndKindSwitch(t *testing.T) {
 			if !m.kindMenu || m.kind != "pods" || len(b.listCalls) != listCount {
 				t.Fatal("selector should open choices without changing the current kind")
 			}
-			clickAt(t, m, m.layout.kindOptions.x+2, m.layout.kindOptions.y+1+2)
+			clickAt(t, m, m.layout.kindOptions.x+2, m.layout.kindOptions.y+1+5)
 			if m.kindMenu || m.kind != "services" || b.listCalls[len(b.listCalls)-1] != "services" {
 				t.Fatal("Services menu choice did not refresh services")
 			}

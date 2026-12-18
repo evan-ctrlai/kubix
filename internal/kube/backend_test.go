@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -472,5 +473,69 @@ func TestKubeconfigDoesNotChangeAndExplicitMissingDoesNotFallback(t *testing.T) 
 	}
 	if _, err := New("unknown-context", "apps", path); err == nil {
 		t.Fatal("unknown explicit context accepted")
+	}
+}
+
+func TestStatefulSetDaemonSetJobAndSafePodMetadata(t *testing.T) {
+	replicas := int32(3)
+	completions := int32(2)
+	backoff := int32(4)
+	pod := testPod("db-0", "apps")
+	pod.Spec.ServiceAccountName = "db-reader"
+	pod.Spec.PriorityClassName = "high-priority"
+	pod.Spec.NodeSelector = map[string]string{"disktype": "ssd"}
+	pod.Spec.Tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "db", Effect: corev1.TaintEffectNoSchedule}}
+	pod.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-db-0"}}}}
+	pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "regcred"}}
+	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "DB_PASSWORD", Value: "super-secret-env"}}
+
+	api := fake.NewClientset(
+		pod,
+		&appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "apps", UID: "sts-1", Generation: 2},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &replicas, ServiceName: "db-headless"},
+			Status:     appsv1.StatefulSetStatus{ReadyReplicas: 2, CurrentReplicas: 3, UpdatedReplicas: 3, ObservedGeneration: 2},
+		},
+		&appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "apps", UID: "ds-1", Generation: 1},
+			Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 3, NumberReady: 2, NumberUnavailable: 1, ObservedGeneration: 1},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "migrate", Namespace: "apps", UID: "job-1"},
+			Spec:       batchv1.JobSpec{Completions: &completions, BackoffLimit: &backoff},
+			Status:     batchv1.JobStatus{Succeeded: 1, Failed: 1, Active: 0, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}},
+		},
+	)
+	b := NewWithClient(api, "test", "apps")
+	ctx := context.Background()
+
+	for _, tc := range []struct{ kind, name, status string }{
+		{"statefulsets", "db", "Progressing"},
+		{"daemonsets", "agent", "Degraded"},
+		{"jobs", "migrate", "Failed"},
+	} {
+		list := b.ListResources(ctx, tc.kind, "apps", "", 50)
+		if len(list.Errors) > 0 || len(list.Resources) != 1 || list.Resources[0].Status != tc.status {
+			t.Fatalf("list %s failed: %#v", tc.kind, list)
+		}
+		got := b.GetResource(ctx, tc.kind, "apps", tc.name)
+		if len(got.Errors) > 0 || len(got.Resources) != 1 || got.Resources[0].Ref.Name != tc.name {
+			t.Fatalf("get %s failed: %#v", tc.kind, got)
+		}
+	}
+
+	gotPod := b.GetResource(ctx, "pods", "apps", "db-0")
+	if len(gotPod.Errors) > 0 || len(gotPod.Resources) != 1 {
+		t.Fatalf("get pod failed: %#v", gotPod)
+	}
+	encoded, _ := json.Marshal(gotPod.Resources[0])
+	raw := string(encoded)
+	for _, want := range []string{"db-reader", "high-priority", "disktype", "data-db-0", "regcred"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("pod metadata missing %q: %s", want, raw)
+		}
+	}
+	if strings.Contains(raw, "super-secret-env") {
+		t.Fatalf("env var value leaked into pod details: %s", raw)
 	}
 }

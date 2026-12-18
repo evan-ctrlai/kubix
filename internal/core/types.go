@@ -3,7 +3,7 @@ package core
 
 import "context"
 
-var Kinds = []string{"pods", "replicasets", "deployments", "services", "endpointslices", "events", "nodes"}
+var Kinds = []string{"pods", "replicasets", "deployments", "statefulsets", "daemonsets", "jobs", "services", "endpointslices", "events", "nodes"}
 
 func ValidKind(kind string) bool {
 	for _, known := range Kinds {

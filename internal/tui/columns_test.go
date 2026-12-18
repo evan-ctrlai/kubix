@@ -65,6 +65,28 @@ func TestOperatorColumnFormatting(t *testing.T) {
 		t.Fatalf("svc age=%q want 5d", got)
 	}
 
+	sts := core.Resource{
+		Ref:     core.ResourceRef{Kind: "statefulsets", Namespace: "demo", Name: "postgres"},
+		Details: map[string]any{"ready_replicas": 2, "desired_replicas": 3},
+	}
+	if got := formatReady(sts); got != "2/3" {
+		t.Fatalf("sts ready=%q want 2/3", got)
+	}
+	ds := core.Resource{
+		Ref:     core.ResourceRef{Kind: "daemonsets", Namespace: "demo", Name: "node-agent"},
+		Details: map[string]any{"ready_replicas": 3, "desired_replicas": 3},
+	}
+	if got := formatReady(ds); got != "3/3" {
+		t.Fatalf("ds ready=%q want 3/3", got)
+	}
+	job := core.Resource{
+		Ref:     core.ResourceRef{Kind: "jobs", Namespace: "demo", Name: "migrate"},
+		Details: map[string]any{"succeeded": 1, "completions": 2},
+	}
+	if got := formatReady(job); got != "1/2" {
+		t.Fatalf("job ready=%q want 1/2", got)
+	}
+
 	// Verify responsive column widths never exceed the available table width.
 	for _, width := range []int{40, 63, 81, 82, 90, 104, 138, 180} {
 		specs := resourceColumns(width)

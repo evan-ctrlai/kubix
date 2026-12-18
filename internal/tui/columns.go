@@ -126,13 +126,20 @@ func formatReady(r core.Resource) string {
 			return "—"
 		}
 		return fmt.Sprintf("%d/%d", ready, total)
-	case "deployments", "replicasets":
+	case "deployments", "replicasets", "statefulsets", "daemonsets":
 		ready, rok := asInt(r.Details["ready_replicas"])
 		desired, dok := asInt(r.Details["desired_replicas"])
 		if !rok || !dok {
 			return "—"
 		}
 		return fmt.Sprintf("%d/%d", ready, desired)
+	case "jobs":
+		succeeded, sok := asInt(r.Details["succeeded"])
+		completions, cok := asInt(r.Details["completions"])
+		if !sok || !cok {
+			return "—"
+		}
+		return fmt.Sprintf("%d/%d", succeeded, completions)
 	case "endpointslices":
 		ready, rok := asInt(r.Details["ready_count_sampled"])
 		total, tok := asInt(r.Details["endpoint_count"])
@@ -244,7 +251,7 @@ func statusColor(status string) lipgloss.Color {
 		strings.Contains(lower, "progressing") || strings.Contains(lower, "terminating") ||
 		strings.Contains(lower, "scaledtozero"):
 		return lipgloss.Color("#e3b66c")
-	case lower == "running" || lower == "ready" || lower == "available" || lower == "normal":
+	case lower == "running" || lower == "ready" || lower == "available" || lower == "normal" || lower == "complete" || lower == "bound":
 		return lime
 	default:
 		return textColor

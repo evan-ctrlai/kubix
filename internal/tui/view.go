@@ -268,6 +268,12 @@ func kindLabel(kind string) string {
 		return "Pods"
 	case "deployments":
 		return "Deployments"
+	case "statefulsets":
+		return "StatefulSets"
+	case "daemonsets":
+		return "DaemonSets"
+	case "jobs":
+		return "Jobs"
 	case "services":
 		return "Services"
 	case "endpointslices":

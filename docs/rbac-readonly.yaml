@@ -4,6 +4,12 @@
 # below. It never reads Secrets, never runs `pods/exec` or `pods/portforward`,
 # never watches streams, and never mutates workloads.
 #
+# Core permissions cover Pods, Logs, Services, EndpointSlices, Events,
+# Deployments, and ReplicaSets. Optional permissions (StatefulSets, DaemonSets,
+# Jobs, CronJobs, PersistentVolumeClaims, ResourceQuotas, Nodes, Namespaces)
+# enrich deeper collectors; if omitted, Kubix degrades cleanly on 403 and
+# records an explicit evidence gap.
+#
 # Option A (Recommended): Namespace-scoped Role
 # Replace `target-namespace` and the subject (`ServiceAccount`, `User`, or
 # `Group`) with your own namespace and identity.
@@ -26,6 +32,17 @@ rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["get", "list"]
+  # Optional: uncomment for full v0.3+ collector and resource-browser coverage
+  # (StatefulSets, DaemonSets, Jobs/CronJobs, PVC binding checks, ResourceQuotas).
+  # - apiGroups: [""]
+  #   resources: ["persistentvolumeclaims", "resourcequotas"]
+  #   verbs: ["get", "list"]
+  # - apiGroups: ["apps"]
+  #   resources: ["statefulsets", "daemonsets"]
+  #   verbs: ["get", "list"]
+  # - apiGroups: ["batch"]
+  #   resources: ["jobs", "cronjobs"]
+  #   verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -42,8 +59,8 @@ roleRef:
   name: kubix-reader
 ---
 # Option B (Optional): Cluster-scoped read-only access
-# Uncomment only if you explicitly need `--all-namespaces`, `nodes` browsing,
-# or bounded namespace discovery in the in-app namespace picker (Ctrl+N).
+# Uncomment only if you explicitly need `--all-namespaces`, `nodes` browsing /
+# node health investigations, or bounded namespace discovery in Ctrl+N.
 # Without `namespaces` list permission, Ctrl+N still lets you type any known
 # namespace explicitly.
 #
@@ -53,10 +70,13 @@ roleRef:
 #   name: kubix-cluster-reader
 # rules:
 #   - apiGroups: [""]
-#     resources: ["namespaces", "nodes", "pods", "pods/log", "services", "events"]
+#     resources: ["namespaces", "nodes", "pods", "pods/log", "services", "events", "persistentvolumeclaims", "resourcequotas"]
 #     verbs: ["get", "list"]
 #   - apiGroups: ["apps"]
-#     resources: ["deployments", "replicasets"]
+#     resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+#     verbs: ["get", "list"]
+#   - apiGroups: ["batch"]
+#     resources: ["jobs", "cronjobs"]
 #     verbs: ["get", "list"]
 #   - apiGroups: ["discovery.k8s.io"]
 #     resources: ["endpointslices"]
