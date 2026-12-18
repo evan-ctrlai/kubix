@@ -235,23 +235,61 @@ func podLabels(input map[string]string) (map[string]string, bool) {
 	return labels, truncated
 }
 
+func workloadRolloutComplete(generation, observedGeneration int64, desired, updated, ready, available, unavailable int32) bool {
+	return desired > 0 &&
+		observedGeneration >= generation &&
+		updated >= desired &&
+		ready >= desired &&
+		available >= desired &&
+		unavailable == 0
+}
+
+func deploymentStatus(deployment *appsv1.Deployment) string {
+	desired := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desired = *deployment.Spec.Replicas
+	}
+	if desired == 0 {
+		return "ScaledToZero"
+	}
+	status := "Progressing"
+	progressingBlocked := false
+	availableFalse := false
+	for _, item := range deployment.Status.Conditions[:min(len(deployment.Status.Conditions), 20)] {
+		if item.Type == appsv1.DeploymentProgressing {
+			if item.Status == corev1.ConditionFalse {
+				status = "Degraded"
+				progressingBlocked = true
+			} else if item.Status == corev1.ConditionUnknown {
+				progressingBlocked = true
+			}
+		}
+		if item.Type == appsv1.DeploymentAvailable && item.Status == corev1.ConditionFalse {
+			availableFalse = true
+		}
+	}
+	if !progressingBlocked && !availableFalse && workloadRolloutComplete(
+		deployment.Generation,
+		deployment.Status.ObservedGeneration,
+		desired,
+		deployment.Status.UpdatedReplicas,
+		deployment.Status.ReadyReplicas,
+		deployment.Status.AvailableReplicas,
+		deployment.Status.UnavailableReplicas,
+	) {
+		status = "Available"
+	}
+	return status
+}
+
 func deploymentResource(deployment *appsv1.Deployment) core.Resource {
 	desired := int32(1)
 	if deployment.Spec.Replicas != nil {
 		desired = *deployment.Spec.Replicas
 	}
-	status := "Progressing"
-	if deployment.Status.AvailableReplicas >= desired && deployment.Status.ObservedGeneration >= deployment.Generation {
-		status = "Available"
-	}
-	if desired == 0 {
-		status = "ScaledToZero"
-	}
+	status := deploymentStatus(deployment)
 	conditions := []any{}
 	for _, item := range deployment.Status.Conditions[:min(len(deployment.Status.Conditions), 20)] {
-		if desired > 0 && item.Type == appsv1.DeploymentProgressing && item.Status == corev1.ConditionFalse {
-			status = "Degraded"
-		}
 		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
 			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
 	}
@@ -260,7 +298,8 @@ func deploymentResource(deployment *appsv1.Deployment) core.Resource {
 		map[string]any{"created_at": timestamp(deployment.CreationTimestamp), "generation": deployment.Generation,
 			"desired_replicas": desired, "ready_replicas": deployment.Status.ReadyReplicas,
 			"available_replicas": deployment.Status.AvailableReplicas, "updated_replicas": deployment.Status.UpdatedReplicas,
-			"observed_generation": deployment.Status.ObservedGeneration, "conditions": conditions,
+			"unavailable_replicas": deployment.Status.UnavailableReplicas,
+			"observed_generation":  deployment.Status.ObservedGeneration, "conditions": conditions,
 			"containers": containerDetails(deployment.Spec.Template.Spec, corev1.PodStatus{}),
 		})
 }
@@ -441,7 +480,7 @@ func statefulSetResource(sts *appsv1.StatefulSet) core.Resource {
 	status := "Progressing"
 	if desired == 0 {
 		status = "ScaledToZero"
-	} else if sts.Status.ReadyReplicas >= desired && sts.Status.ObservedGeneration >= sts.Generation {
+	} else if workloadRolloutComplete(sts.Generation, sts.Status.ObservedGeneration, desired, sts.Status.UpdatedReplicas, sts.Status.ReadyReplicas, sts.Status.ReadyReplicas, 0) {
 		status = "Ready"
 	}
 	conditions := []any{}
@@ -474,7 +513,7 @@ func daemonSetResource(ds *appsv1.DaemonSet) core.Resource {
 	status := "Progressing"
 	if desired == 0 {
 		status = "ScaledToZero"
-	} else if ready >= desired && ds.Status.NumberUnavailable == 0 && ds.Status.ObservedGeneration >= ds.Generation {
+	} else if workloadRolloutComplete(ds.Generation, ds.Status.ObservedGeneration, desired, ds.Status.UpdatedNumberScheduled, ready, ready, ds.Status.NumberUnavailable) {
 		status = "Ready"
 	} else if ds.Status.NumberUnavailable > 0 {
 		status = "Degraded"

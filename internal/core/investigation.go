@@ -183,7 +183,7 @@ type PointerCitationSpec struct {
 // AddJSONCitations validates candidate JSON pointers against one captured JSON
 // observation, parsing its payload once, and registers each matching citation.
 func (i *Investigation) AddJSONCitations(observationID, labelPrefix string, specs []PointerCitationSpec) []EvidenceCitation {
-	if len(i.Citations) >= 200 || len(specs) == 0 {
+	if i == nil || len(i.Citations) >= 200 || len(specs) == 0 {
 		return nil
 	}
 	var observation *Observation
@@ -206,7 +206,7 @@ func (i *Investigation) AddJSONCitations(observationID, labelPrefix string, spec
 // AddJSONCitationsParsed validates candidate JSON pointers against a caller-parsed
 // JSON root for an existing JSON observation, avoiding redundant json.Unmarshal calls.
 func (i *Investigation) AddJSONCitationsParsed(observationID, labelPrefix string, root any, specs []PointerCitationSpec) []EvidenceCitation {
-	if len(i.Citations) >= 200 || len(specs) == 0 {
+	if i == nil || len(i.Citations) >= 200 || len(specs) == 0 {
 		return nil
 	}
 	var observation *Observation

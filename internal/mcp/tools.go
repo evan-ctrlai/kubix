@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/redact"
+)
+
+const (
+	maxCitationExcerptBytes = 16 * 1024
+	mcpTruncationSuffix     = "\n...[TRUNCATED TO 64 KiB MCP RESPONSE BUDGET]"
 )
 
 var readOnlyAnnotations = map[string]any{
@@ -257,18 +261,18 @@ func (s *Server) toolReadCitation(rawArgs json.RawMessage) map[string]any {
 	resolved := false
 	if cit.JSONPointer != "" {
 		if val, found := core.JSONPointerValue(obs.Payload, cit.JSONPointer); found {
-			excerpt = redact.Value(val, 16000)
+			excerpt = boundCitationValue(redact.Value(val, 16000))
 			resolved = true
 		}
 	} else if cit.LineStart > 0 {
 		lines := strings.Split(strings.TrimSuffix(obs.Payload, "\n"), "\n")
-		if cit.LineStart >= 1 && cit.LineEnd <= len(lines) {
-			excerpt = redact.Text(strings.Join(lines[cit.LineStart-1:cit.LineEnd], "\n"), 16000)
+		if cit.LineStart >= 1 && cit.LineEnd >= cit.LineStart && cit.LineEnd <= len(lines) {
+			excerpt, _ = redact.TruncateUTF8String(redact.Text(strings.Join(lines[cit.LineStart-1:cit.LineEnd], "\n"), 16000), maxCitationExcerptBytes, "\n[TRUNCATED]")
 			resolved = true
 		}
 	}
 	if !resolved {
-		excerpt = redact.Text(obs.Payload, 16000)
+		excerpt, _ = redact.TruncateUTF8String(redact.Text(obs.Payload, 16000), maxCitationExcerptBytes, "\n[TRUNCATED]")
 	}
 
 	resp := s.baseEnvelope()
@@ -391,18 +395,35 @@ func (s *Server) toolPodLogs(ctx context.Context, rawArgs json.RawMessage) map[s
 }
 
 func (s *Server) resolveNamespace(kind, requested string) (string, error) {
-	if kind == "nodes" {
-		return "", nil
-	}
 	pinned := s.backend.Namespace()
 	req := strings.TrimSpace(requested)
 	if pinned != "" && req != "" && req != pinned {
 		return "", fmt.Errorf("namespace %q is outside the pinned scope (%q)", req, pinned)
 	}
+	if kind == "nodes" {
+		return "", nil
+	}
 	if req == "" {
 		return pinned, nil
 	}
 	return req, nil
+}
+
+func boundCitationValue(val any) any {
+	if s, ok := val.(string); ok {
+		out, _ := redact.TruncateUTF8String(s, maxCitationExcerptBytes, "\n[TRUNCATED]")
+		return out
+	}
+	encoded, err := json.Marshal(val)
+	if err != nil {
+		out, _ := redact.TruncateUTF8String(redact.Text(fmt.Sprint(val), 16000), maxCitationExcerptBytes, "\n[TRUNCATED]")
+		return out
+	}
+	if len(encoded) <= maxCitationExcerptBytes {
+		return val
+	}
+	out, _ := redact.TruncateUTF8Bytes(encoded, maxCitationExcerptBytes, "\n[TRUNCATED]")
+	return out
 }
 
 func (s *Server) baseEnvelope() map[string]any {
@@ -494,21 +515,17 @@ func toolError(message string) map[string]any {
 	}
 }
 
+func truncateMCPResponse(encoded []byte, maxBytes int) string {
+	out, _ := redact.TruncateUTF8Bytes(encoded, maxBytes, mcpTruncationSuffix)
+	return out
+}
+
 func toolJSON(payload map[string]any, isError bool) map[string]any {
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return toolError("failed to encode tool response")
 	}
-	var text string
-	if len(encoded) > maxResponseBytes {
-		cut := encoded[:maxResponseBytes]
-		for len(cut) > 0 && !utf8.Valid(cut) {
-			cut = cut[:len(cut)-1]
-		}
-		text = string(cut) + "\n...[TRUNCATED TO 64 KiB MCP RESPONSE BUDGET]"
-	} else {
-		text = string(encoded)
-	}
+	text := truncateMCPResponse(encoded, maxResponseBytes)
 	return map[string]any{
 		"isError": isError,
 		"content": []map[string]any{

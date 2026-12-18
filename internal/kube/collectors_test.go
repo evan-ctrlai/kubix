@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -339,5 +340,78 @@ func BenchmarkCollectNamespace100Pods(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = backend.CollectInvestigation(context.Background(), target, "", nil)
+	}
+}
+
+func TestCollectNamespaceDoesNotSkipStalledDeploymentRollout(t *testing.T) {
+	stalled := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "payments", Namespace: "apps", UID: "dep-stalled", Generation: 2},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr(int32(3))},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration:  2,
+			Replicas:            4,
+			ReadyReplicas:       3,
+			AvailableReplicas:   3,
+			UpdatedReplicas:     1,
+			UnavailableReplicas: 1,
+			Conditions: []appsv1.DeploymentCondition{
+				{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated"},
+				{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	healthy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "apps", UID: "dep-ok", Generation: 2},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr(int32(2))},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration:  2,
+			Replicas:            2,
+			ReadyReplicas:       2,
+			AvailableReplicas:   2,
+			UpdatedReplicas:     2,
+			UnavailableReplicas: 0,
+			Conditions: []appsv1.DeploymentCondition{
+				{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable"},
+				{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+
+	b := NewWithClient(fake.NewClientset(stalled, healthy), "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}, "", nil)
+	depsObs := findObservation(t, inv, "Namespace Deployments")
+	if !strings.Contains(depsObs.Payload, `"available_count":1`) || !strings.Contains(depsObs.Payload, `"degraded_count":1`) || !strings.Contains(depsObs.Payload, `"payments"`) {
+		t.Fatalf("stalled rollout Deployment was wrongly classified as healthy: %s", depsObs.Payload)
+	}
+	res := deploymentResource(stalled)
+	if res.Status != "Progressing" || res.Details["unavailable_replicas"] != float64(1) {
+		t.Fatalf("stalled Deployment projection unexpected: status=%q details=%+v", res.Status, res.Details)
+	}
+
+	// StatefulSet and DaemonSet with incomplete updated replicas must stay Progressing.
+	stalledSTS := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "apps", UID: "sts-stalled", Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr(int32(3))},
+		Status:     appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, UpdatedReplicas: 1},
+	}
+	if got := statefulSetResource(stalledSTS); got.Status != "Progressing" {
+		t.Fatalf("stalled StatefulSet marked %q, want Progressing", got.Status)
+	}
+	stalledDS := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "apps", UID: "ds-stalled", Generation: 2},
+		Status:     appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 3, NumberReady: 3, UpdatedNumberScheduled: 1, NumberUnavailable: 0},
+	}
+	if got := daemonSetResource(stalledDS); got.Status != "Progressing" {
+		t.Fatalf("stalled DaemonSet marked %q, want Progressing", got.Status)
+	}
+}
+
+func TestBoundedLogPayloadDoesNotWipeOnLeadingInvalidUTF8(t *testing.T) {
+	// Leading invalid UTF-8 byte followed by >16 KB of valid ASCII without C0/C1 controls.
+	raw := "\xfe" + strings.Repeat("a", logBytes+1024)
+	obs := core.Observation{Format: "log"}
+	got, stats := boundedLogPayloadWithStats(raw, &obs)
+	if !utf8.ValidString(got) || len(got) > logBytes || len(got) < logBytes-64 || stats.Truncations < 1 {
+		t.Fatalf("leading invalid UTF-8 broke log bounding: len=%d valid=%v stats=%+v", len(got), utf8.ValidString(got), stats)
 	}
 }

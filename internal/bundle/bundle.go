@@ -19,22 +19,23 @@ const SchemaVersion = "kubix.bundle/v1"
 
 var (
 	diagnosticLogLine = regexp.MustCompile(`(?i)(fatal|error|panic|exception|missing|oom|killed|denied|failed|exit)`)
-	proseReplacer     = strings.NewReplacer("&", "＆", "[", "［", "]", "］")
+	proseReplacer     = strings.NewReplacer(redact.Redacted, redact.Redacted, "[TRUNCATED]", "[TRUNCATED]", "&", "＆", "[", "［", "]", "］")
 )
 
 // Bundle is the schema-versioned evidence artifact emitted by `kubix collect`
 // and `kubix mcp`. All text and payloads inside Investigation are pre-redacted.
 type Bundle struct {
-	SchemaVersion    string              `json:"schema_version"`
-	KubixVersion     string              `json:"kubix_version,omitempty"`
-	GeneratedAt      time.Time           `json:"generated_at"`
-	Demo             bool                `json:"demo,omitempty"`
-	Context          string              `json:"context"`
-	Namespace        string              `json:"namespace,omitempty"`
-	Target           core.ResourceRef    `json:"target"`
-	RedactionSummary core.RedactionStats `json:"redaction_summary"`
-	SummaryMarkdown  string              `json:"summary_markdown"`
-	Investigation    *core.Investigation `json:"investigation"`
+	SchemaVersion        string              `json:"schema_version"`
+	KubixVersion         string              `json:"kubix_version,omitempty"`
+	GeneratedAt          time.Time           `json:"generated_at"`
+	Demo                 bool                `json:"demo,omitempty"`
+	UntrustedClusterData bool                `json:"untrusted_cluster_data"`
+	Context              string              `json:"context"`
+	Namespace            string              `json:"namespace,omitempty"`
+	Target               core.ResourceRef    `json:"target"`
+	RedactionSummary     core.RedactionStats `json:"redaction_summary"`
+	SummaryMarkdown      string              `json:"summary_markdown"`
+	Investigation        *core.Investigation `json:"investigation"`
 
 	topFindings    string
 	hasTopFindings bool
@@ -120,18 +121,23 @@ func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 	return specs
 }
 
-func parseJSONObservations(inv *core.Investigation) map[string]any {
+type parsedObservation struct {
+	root any
+	ok   bool
+}
+
+func parseJSONObservations(inv *core.Investigation) []parsedObservation {
 	if inv == nil || len(inv.Observations) == 0 {
 		return nil
 	}
-	parsed := make(map[string]any, len(inv.Observations))
-	for _, o := range inv.Observations {
-		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") || o.Payload == "" {
+	parsed := make([]parsedObservation, len(inv.Observations))
+	for idx, o := range inv.Observations {
+		if o.Format != "json" || o.State == "unavailable" || o.State == "changed" || o.Payload == "" {
 			continue
 		}
 		var root any
 		if json.Unmarshal([]byte(o.Payload), &root) == nil {
-			parsed[o.ID] = root
+			parsed[idx] = parsedObservation{root: root, ok: true}
 		}
 	}
 	return parsed
@@ -146,7 +152,7 @@ func AddFocusedCitations(inv *core.Investigation) {
 	addFocusedCitationsParsed(inv, parseJSONObservations(inv))
 }
 
-func addFocusedCitationsParsed(inv *core.Investigation, parsed map[string]any) {
+func addFocusedCitationsParsed(inv *core.Investigation, parsed []parsedObservation) {
 	if inv == nil {
 		return
 	}
@@ -166,15 +172,15 @@ func addFocusedCitationsParsed(inv *core.Investigation, parsed map[string]any) {
 		}
 	}
 	var filteredSpecs []core.PointerCitationSpec
-	for _, o := range inv.Observations {
+	for idx, o := range inv.Observations {
 		if o.State == "unavailable" || o.State == "changed" {
 			continue
 		}
 		if o.Format == "json" {
-			root, ok := parsed[o.ID]
-			if !ok {
+			if idx >= len(parsed) || !parsed[idx].ok {
 				continue
 			}
+			root := parsed[idx].root
 			specs := focusedJSONSpecs
 			if len(existingPtrs) > 0 {
 				filteredSpecs = filteredSpecs[:0]
@@ -238,18 +244,19 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 		summary = "**Synthetic demo evidence.**\n\n" + summary
 	}
 	return Bundle{
-		SchemaVersion:    SchemaVersion,
-		KubixVersion:     kubixVersion,
-		GeneratedAt:      cloned.FinishedAt.UTC(),
-		Demo:             demo,
-		Context:          redact.Text(cloned.Context, 200),
-		Namespace:        redact.Text(cloned.Namespace, 100),
-		Target:           cloned.Target,
-		RedactionSummary: cloned.Redactions,
-		SummaryMarkdown:  redact.Text(summary, 16000),
-		Investigation:    cloned,
-		topFindings:      topFindingsLineParsed(cloned, parsed, healthy),
-		hasTopFindings:   true,
+		SchemaVersion:        SchemaVersion,
+		KubixVersion:         kubixVersion,
+		GeneratedAt:          cloned.FinishedAt.UTC(),
+		Demo:                 demo,
+		UntrustedClusterData: true,
+		Context:              redact.Text(cloned.Context, 200),
+		Namespace:            redact.Text(cloned.Namespace, 100),
+		Target:               cloned.Target,
+		RedactionSummary:     cloned.Redactions,
+		SummaryMarkdown:      redact.Text(summary, 16000),
+		Investigation:        cloned,
+		topFindings:          topFindingsLineParsed(cloned, parsed, healthy),
+		hasTopFindings:       true,
 	}
 }
 
@@ -308,7 +315,7 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 	return out.String()
 }
 
-func topFindingsLineParsed(inv *core.Investigation, parsed map[string]any, healthy bool) string {
+func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, healthy bool) string {
 	if inv == nil {
 		return ""
 	}
@@ -316,14 +323,14 @@ func topFindingsLineParsed(inv *core.Investigation, parsed map[string]any, healt
 		return "No active failure observed at capture time"
 	}
 	highlights := make([]string, 0, 3)
-	for _, o := range inv.Observations {
+	for idx, o := range inv.Observations {
 		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") {
 			continue
 		}
-		root, ok := parsed[o.ID]
-		if !ok {
+		if idx >= len(parsed) || !parsed[idx].ok {
 			continue
 		}
+		root := parsed[idx].root
 		switch {
 		case o.Source == "kubernetes/pods" && o.Ref == inv.Target:
 			status, _ := core.ResolveJSONPointer(root, "/status")
@@ -384,7 +391,7 @@ func DeterministicSummary(inv *core.Investigation) string {
 	return deterministicSummaryParsed(inv, parsed, isHealthyCaptureParsed(inv, parsed))
 }
 
-func deterministicSummaryParsed(inv *core.Investigation, parsed map[string]any, healthy bool) string {
+func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservation, healthy bool) string {
 	if inv == nil {
 		return "No captured evidence."
 	}
@@ -414,17 +421,17 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed map[string]any, 
 	}
 
 	facts, owners, events := make([]string, 0, 8), make([]string, 0, 2), make([]string, 0, 2)
-	for _, o := range inv.Observations {
+	for idx, o := range inv.Observations {
 		if o.State != "captured" && o.State != "sampled" {
 			continue
 		}
 		if o.Format != "json" {
 			continue
 		}
-		root, ok := parsed[o.ID]
-		if !ok {
+		if idx >= len(parsed) || !parsed[idx].ok {
 			continue
 		}
+		root := parsed[idx].root
 
 		switch {
 		case o.Source == "kubernetes/events":
@@ -763,7 +770,7 @@ func jsonRefEquals(rootMap map[string]any, target core.ResourceRef) bool {
 	return kind == target.Kind && ns == target.Namespace && name == target.Name && uid == target.UID
 }
 
-func isHealthyCaptureParsed(inv *core.Investigation, parsed map[string]any) bool {
+func isHealthyCaptureParsed(inv *core.Investigation, parsed []parsedObservation) bool {
 	if inv == nil {
 		return false
 	}
@@ -771,17 +778,19 @@ func isHealthyCaptureParsed(inv *core.Investigation, parsed map[string]any) bool
 		return false
 	}
 	targetHealthy := false
-	for _, o := range inv.Observations {
+	for idx, o := range inv.Observations {
 		if o.Format == "log" && (o.State == "captured" || o.State == "sampled") && diagnosticLogLine.MatchString(o.Payload) {
 			return false
 		}
 		if o.Source == "kubernetes/events" && o.Format == "json" && (o.State == "captured" || o.State == "sampled") {
-			if rootMap, ok := parsed[o.ID].(map[string]any); ok {
-				if evs, ok := rootMap["events"].([]any); ok {
-					for _, raw := range evs {
-						if em, ok := raw.(map[string]any); ok {
-							if status, _ := em["status"].(string); strings.EqualFold(status, "Warning") {
-								return false
+			if idx < len(parsed) && parsed[idx].ok {
+				if rootMap, ok := parsed[idx].root.(map[string]any); ok {
+					if evs, ok := rootMap["events"].([]any); ok {
+						for _, raw := range evs {
+							if em, ok := raw.(map[string]any); ok {
+								if status, _ := em["status"].(string); strings.EqualFold(status, "Warning") {
+									return false
+								}
 							}
 						}
 					}
@@ -791,7 +800,10 @@ func isHealthyCaptureParsed(inv *core.Investigation, parsed map[string]any) bool
 		if o.Format != "json" || o.State != "captured" {
 			continue
 		}
-		rootMap, ok := parsed[o.ID].(map[string]any)
+		if idx >= len(parsed) || !parsed[idx].ok {
+			continue
+		}
+		rootMap, ok := parsed[idx].root.(map[string]any)
 		if !ok {
 			continue
 		}
@@ -921,16 +933,18 @@ func InlineCapture(value string) string {
 	return p
 }
 
-// Prose decodes HTML entities once and neutralizes brackets/ampersands so
-// untrusted cluster text cannot forge clickable [E#] evidence citations.
+// Prose redacts and strips terminal controls first, decodes HTML entities
+// once (re-redacting any entity-encoded controls or secrets), and neutralizes
+// brackets/ampersands so untrusted text cannot forge clickable [E#] citations.
 func Prose(value string, maxChars int) string {
 	if strings.IndexByte(value, '&') >= 0 {
+		value = redact.Text(value, -1)
 		value = html.UnescapeString(value)
 	}
+	value = redact.Text(value, maxChars)
 	if strings.ContainsAny(value, "&[]") {
 		value = proseReplacer.Replace(value)
 	}
-	value = redact.Text(value, maxChars)
 	if strings.IndexByte(value, '\n') >= 0 {
 		value = strings.ReplaceAll(value, "\n", " ")
 	}

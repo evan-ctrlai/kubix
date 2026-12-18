@@ -52,6 +52,9 @@ func TestBuildAndRenderMarkdownAndJSON(t *testing.T) {
 	if decoded["schema_version"] != SchemaVersion {
 		t.Fatalf("unexpected decoded schema_version: %v", decoded["schema_version"])
 	}
+	if decoded["untrusted_cluster_data"] != true || !b.UntrustedClusterData {
+		t.Fatalf("expected untrusted_cluster_data=true on bundle, got %v", decoded["untrusted_cluster_data"])
+	}
 }
 
 func TestAddFocusedCitationsIdempotent(t *testing.T) {
@@ -97,5 +100,59 @@ func BenchmarkBundleBuildAndRenderMarkdown(b *testing.B) {
 	for b.Loop() {
 		bnd := Build(inv, "0.3.0-dev", false)
 		_ = RenderMarkdown(bnd, false)
+	}
+}
+
+func TestProseDoesNotBypassRedactionOnANSIOrSignedURL(t *testing.T) {
+	aws := "AKIA" + "IOSFODNN7EXAMPLE"
+	if got := Prose("\x1b[31m"+aws, 400); strings.Contains(got, aws) || strings.Contains(got, "31m") {
+		t.Fatalf("Prose broke ANSI stripping and leaked secret: %q", got)
+	}
+	if got := Prose("&#x1b;[31m"+aws, 400); strings.Contains(got, aws) {
+		t.Fatalf("Prose leaked secret after HTML-entity ESC decode: %q", got)
+	}
+	signed := "https://bucket.s3.amazonaws.com/f?a=1&X-Amz-Signature=deadbeef1234"
+	if got := Prose(signed, 400); strings.Contains(got, "deadbeef1234") {
+		t.Fatalf("Prose neutralized '&' before signedURLParam redaction: %q", got)
+	}
+	if got := Prose("forged [E999] and &#91;E888&#93;", 400); strings.Contains(got, "[E999]") || strings.Contains(got, "[E888]") {
+		t.Fatalf("Prose allowed citation forgery: %q", got)
+	}
+}
+
+func TestAddFocusedCitationsHandlesEmptyStateDuplicateIDsAndNilReceiver(t *testing.T) {
+	var nilInv *core.Investigation
+	if got := nilInv.AddJSONCitations("O1", "x", focusedJSONSpecs); got != nil {
+		t.Fatalf("expected nil from nil receiver AddJSONCitations, got %+v", got)
+	}
+	if got := nilInv.AddJSONCitationsParsed("O1", "x", map[string]any{"status": "ok"}, focusedJSONSpecs); got != nil {
+		t.Fatalf("expected nil from nil receiver AddJSONCitationsParsed, got %+v", got)
+	}
+
+	inv := core.NewKindInvestigation("pod", "test", "apps", core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "p", UID: "u1"})
+	inv.AddObservation(core.Observation{
+		Title: "Pod", Source: "kubernetes/pods", Ref: inv.Target, State: "", Format: "json",
+		Payload: `{"status":"CrashLoopBackOff","summary":"0/1"}`,
+	})
+	AddFocusedCitations(inv)
+	if len(inv.Citations) <= 1 {
+		t.Fatalf("empty-state JSON observation lost focused citations: %+v", inv.Citations)
+	}
+
+	// Duplicate observation IDs must not overwrite each other's parsed JSON roots.
+	dup := &core.Investigation{
+		Kind: "pod", Target: inv.Target,
+		Observations: []core.Observation{
+			{ID: "O1", Title: "Pod snapshot", Source: "kubernetes/pods", Ref: inv.Target, State: "captured", Format: "json",
+				Payload: `{"ref":{"kind":"pods","namespace":"apps","name":"p","uid":"u1"},"status":"CrashLoopBackOff","details":{"containers":[{"name":"app","ready":false,"restart_count":3}]}}`},
+			{ID: "O1", Title: "Pod events", Source: "kubernetes/events", Ref: inv.Target, State: "sampled", Format: "json",
+				Payload: `{"events":[]}`},
+		},
+	}
+	if IsHealthyCapture(dup) {
+		t.Fatal("duplicate observation ID corrupted IsHealthyCapture")
+	}
+	if top := topFindingsLineParsed(dup, parseJSONObservations(dup), false); !strings.Contains(top, "CrashLoopBackOff") {
+		t.Fatalf("duplicate observation ID hid pod status in top findings: %q", top)
 	}
 }
