@@ -1,0 +1,358 @@
+{
+  "schema_version": "kubix.bundle/v1",
+  "kubix_version": "0.3.0-golden",
+  "generated_at": "2026-12-17T12:00:08Z",
+  "untrusted_cluster_data": true,
+  "context": "restricted-prod",
+  "namespace": "payments",
+  "target": {
+    "kind": "pods",
+    "namespace": "payments",
+    "name": "billing-5f8d9-k9m2p",
+    "uid": "uid-pod-billing"
+  },
+  "redaction_summary": {
+    "secrets_redacted": 0,
+    "sensitive_keys_redacted": 0,
+    "controls_stripped": 0,
+    "truncations": 0
+  },
+  "summary_markdown": "**CrashLoop investigation · billing-5f8d9-k9m2p**\n\n**Captured observations**\n- At capture, pod `billing-5f8d9-k9m2p` was **CrashLoopBackOff**. [E8]\n- Container `billing` has 5 restarts [E12]; last termination: OOMKilled [E16] (exit 137) [E17]; memory limit: 256Mi [E18].\n\n**Gaps and limits**\n- ReplicaSet owner (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E2]\n- Pod events (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E3]\n- Assigned Node · worker-restricted-02 (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E4]\n- Previous logs · billing (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E6]\n- Current logs · billing (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E7]\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n- ReplicaSet owner: Kubernetes denied this read (403); check read-only RBAC for the resource.\n- Deployment traversal was skipped because the ReplicaSet owner could not be read\n- Pod events: Kubernetes denied this read (403); check read-only RBAC for the resource.\n- Assigned Node · worker-restricted-02: Kubernetes denied this read (403); check read-only RBAC for the resource.\n- Previous logs · billing: Kubernetes denied this read (403); check read-only RBAC for the resource.\n- Current logs · billing: Kubernetes denied this read (403); check read-only RBAC for the resource.\n\nAn unavailable previous-log sample leaves earlier container output unknown; missing logs do not prove no failure occurred.\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "investigation": {
+    "id": "pod-golden-rbac-403-degraded",
+    "kind": "pod",
+    "context": "restricted-prod",
+    "namespace": "payments",
+    "target": {
+      "kind": "pods",
+      "namespace": "payments",
+      "name": "billing-5f8d9-k9m2p",
+      "uid": "uid-pod-billing"
+    },
+    "started_at": "2026-12-17T12:00:00Z",
+    "finished_at": "2026-12-17T12:00:08Z",
+    "resources": [
+      {
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "status": "CrashLoopBackOff",
+        "summary": "Ready 0/1 | restarts 5 | node worker-restricted-02 | last exit OOMKilled",
+        "details": {
+          "conditions": [],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/billing:3.1.0",
+              "kind": "regular",
+              "last_state": {
+                "terminated": {
+                  "exit_code": 137,
+                  "finished_at": "2026-12-17T11:56:00Z",
+                  "message": "",
+                  "reason": "OOMKilled",
+                  "signal": 0,
+                  "started_at": "2026-12-17T11:40:00Z"
+                }
+              },
+              "name": "billing",
+              "ports": [],
+              "ready": false,
+              "resources": {
+                "limits": {
+                  "memory": "256Mi"
+                },
+                "requests": {}
+              },
+              "restart_count": 5,
+              "state": {
+                "waiting": {
+                  "message": "back-off 1m20s restarting failed container",
+                  "reason": "CrashLoopBackOff"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-17T11:40:00Z",
+          "generation": 0,
+          "labels": {
+            "app": "billing"
+          },
+          "labels_truncated": false,
+          "message": "",
+          "node_name": "worker-restricted-02",
+          "owners": [
+            {
+              "controller": true,
+              "kind": "ReplicaSet",
+              "name": "billing-5f8d9",
+              "uid": "uid-rs-billing"
+            }
+          ],
+          "phase": "Running",
+          "reason": "",
+          "restart_policy": ""
+        }
+      }
+    ],
+    "observations": [
+      {
+        "id": "O1",
+        "title": "Pod snapshot",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "resource_version": "710",
+        "captured_at": "2026-12-17T12:00:01Z",
+        "state": "captured",
+        "query": "GET pod namespace=payments name=billing-5f8d9-k9m2p expected_uid=uid-pod-billing",
+        "format": "json",
+        "payload": "{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"billing-5f8d9-k9m2p\",\"uid\":\"uid-pod-billing\"},\"status\":\"CrashLoopBackOff\",\"summary\":\"Ready 0/1 | restarts 5 | node worker-restricted-02 | last exit OOMKilled\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/billing:3.1.0\",\"kind\":\"regular\",\"last_state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:56:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:40:00Z\"}},\"name\":\"billing\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{\"memory\":\"256Mi\"},\"requests\":{}},\"restart_count\":5,\"state\":{\"waiting\":{\"message\":\"back-off 1m20s restarting failed container\",\"reason\":\"CrashLoopBackOff\"}}}],\"created_at\":\"2026-12-17T11:40:00Z\",\"generation\":0,\"labels\":{\"app\":\"billing\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-restricted-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"billing-5f8d9\",\"uid\":\"uid-rs-billing\"}],\"phase\":\"Running\",\"reason\":\"\",\"restart_policy\":\"\"}}",
+        "notes": [
+          "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
+        ]
+      },
+      {
+        "id": "O2",
+        "title": "ReplicaSet owner",
+        "source": "kubernetes/replicasets",
+        "ref": {
+          "kind": "replicasets",
+          "namespace": "payments",
+          "name": "billing-5f8d9",
+          "uid": "uid-rs-billing"
+        },
+        "captured_at": "2026-12-17T12:00:02Z",
+        "state": "unavailable",
+        "query": "GET owner namespace=payments name=billing-5f8d9 expected_uid=uid-rs-billing",
+        "format": "json",
+        "payload": "",
+        "errors": [
+          "Kubernetes denied this read (403); check read-only RBAC for the resource."
+        ]
+      },
+      {
+        "id": "O3",
+        "title": "Pod events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "captured_at": "2026-12-17T12:00:03Z",
+        "state": "unavailable",
+        "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-pod-billing limit=30",
+        "format": "json",
+        "payload": "",
+        "errors": [
+          "Kubernetes denied this read (403); check read-only RBAC for the resource."
+        ]
+      },
+      {
+        "id": "O4",
+        "title": "Assigned Node · worker-restricted-02",
+        "source": "kubernetes/nodes",
+        "ref": {
+          "kind": "nodes",
+          "namespace": "",
+          "name": "worker-restricted-02"
+        },
+        "captured_at": "2026-12-17T12:00:04Z",
+        "state": "unavailable",
+        "query": "GET node name=worker-restricted-02",
+        "format": "json",
+        "payload": "",
+        "errors": [
+          "Kubernetes denied this read (403); check read-only RBAC for the resource."
+        ]
+      },
+      {
+        "id": "O5",
+        "title": "Pod identity verification",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "resource_version": "710",
+        "captured_at": "2026-12-17T12:00:05Z",
+        "state": "captured",
+        "query": "GET pod namespace=payments name=billing-5f8d9-k9m2p expected_uid=uid-pod-billing",
+        "format": "json",
+        "payload": "{\"container\":\"billing\",\"container_changed\":false,\"container_verified\":true,\"expected_uid\":\"uid-pod-billing\",\"final_resource_version\":\"710\",\"initial_resource_version\":\"710\",\"observed_uid\":\"uid-pod-billing\"}"
+      },
+      {
+        "id": "O6",
+        "title": "Previous logs · billing",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "resource_version": "710",
+        "captured_at": "2026-12-17T12:00:06Z",
+        "state": "unavailable",
+        "query": "GET pod/log namespace=payments name=billing-5f8d9-k9m2p uid=uid-pod-billing container=billing previous=true tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "",
+        "errors": [
+          "Kubernetes denied this read (403); check read-only RBAC for the resource."
+        ]
+      },
+      {
+        "id": "O7",
+        "title": "Current logs · billing",
+        "source": "kubernetes/pods/log",
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "billing-5f8d9-k9m2p",
+          "uid": "uid-pod-billing"
+        },
+        "resource_version": "710",
+        "captured_at": "2026-12-17T12:00:07Z",
+        "state": "unavailable",
+        "query": "GET pod/log namespace=payments name=billing-5f8d9-k9m2p uid=uid-pod-billing container=billing previous=false tail_lines=100 limit_bytes=16000 since_seconds=900 timestamps=true follow=false",
+        "format": "log",
+        "payload": "",
+        "errors": [
+          "Kubernetes denied this read (403); check read-only RBAC for the resource."
+        ]
+      }
+    ],
+    "citations": [
+      {
+        "id": "E1",
+        "observation_id": "O1",
+        "label": "Pod snapshot"
+      },
+      {
+        "id": "E2",
+        "observation_id": "O2",
+        "label": "ReplicaSet owner"
+      },
+      {
+        "id": "E3",
+        "observation_id": "O3",
+        "label": "Pod events"
+      },
+      {
+        "id": "E4",
+        "observation_id": "O4",
+        "label": "Assigned Node · worker-restricted-02"
+      },
+      {
+        "id": "E5",
+        "observation_id": "O5",
+        "label": "Pod identity verification"
+      },
+      {
+        "id": "E6",
+        "observation_id": "O6",
+        "label": "Previous logs · billing"
+      },
+      {
+        "id": "E7",
+        "observation_id": "O7",
+        "label": "Current logs · billing"
+      },
+      {
+        "id": "E8",
+        "observation_id": "O1",
+        "label": "Pod snapshot · status",
+        "json_pointer": "/status"
+      },
+      {
+        "id": "E9",
+        "observation_id": "O1",
+        "label": "Pod snapshot · summary",
+        "json_pointer": "/summary"
+      },
+      {
+        "id": "E10",
+        "observation_id": "O1",
+        "label": "Pod snapshot · owners",
+        "json_pointer": "/details/owners"
+      },
+      {
+        "id": "E11",
+        "observation_id": "O1",
+        "label": "Pod snapshot · phase",
+        "json_pointer": "/details/phase"
+      },
+      {
+        "id": "E12",
+        "observation_id": "O1",
+        "label": "Pod snapshot · restart count",
+        "json_pointer": "/details/containers/0/restart_count"
+      },
+      {
+        "id": "E13",
+        "observation_id": "O1",
+        "label": "Pod snapshot · ready",
+        "json_pointer": "/details/containers/0/ready"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/state/waiting/reason"
+      },
+      {
+        "id": "E15",
+        "observation_id": "O1",
+        "label": "Pod snapshot · message",
+        "json_pointer": "/details/containers/0/state/waiting/message"
+      },
+      {
+        "id": "E16",
+        "observation_id": "O1",
+        "label": "Pod snapshot · reason",
+        "json_pointer": "/details/containers/0/last_state/terminated/reason"
+      },
+      {
+        "id": "E17",
+        "observation_id": "O1",
+        "label": "Pod snapshot · exit code",
+        "json_pointer": "/details/containers/0/last_state/terminated/exit_code"
+      },
+      {
+        "id": "E18",
+        "observation_id": "O1",
+        "label": "Pod snapshot · memory",
+        "json_pointer": "/details/containers/0/resources/limits/memory"
+      }
+    ],
+    "limitations": [
+      "Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read",
+      "Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available",
+      "ReplicaSet owner: Kubernetes denied this read (403); check read-only RBAC for the resource.",
+      "Deployment traversal was skipped because the ReplicaSet owner could not be read",
+      "Pod events: Kubernetes denied this read (403); check read-only RBAC for the resource.",
+      "Assigned Node · worker-restricted-02: Kubernetes denied this read (403); check read-only RBAC for the resource.",
+      "Previous logs · billing: Kubernetes denied this read (403); check read-only RBAC for the resource.",
+      "Current logs · billing: Kubernetes denied this read (403); check read-only RBAC for the resource."
+    ],
+    "redactions": {
+      "secrets_redacted": 0,
+      "sensitive_keys_redacted": 0,
+      "controls_stripped": 0,
+      "truncations": 0
+    }
+  }
+}

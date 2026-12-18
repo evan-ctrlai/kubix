@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -285,4 +288,117 @@ func FuzzTruncateMCPResponse(f *testing.F) {
 			t.Fatalf("missing truncation marker for len=%d maxBytes=%d", len(data), maxBytes)
 		}
 	})
+}
+
+type gatedCountingBackend struct {
+	*demo.Backend
+	inFlight atomic.Int32
+	maxSeen  atomic.Int32
+}
+
+func (b *gatedCountingBackend) recordEnter() {
+	cur := b.inFlight.Add(1)
+	for {
+		prev := b.maxSeen.Load()
+		if cur <= prev || b.maxSeen.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	time.Sleep(time.Millisecond)
+}
+
+func (b *gatedCountingBackend) CollectInvestigation(ctx context.Context, target core.ResourceRef, container string, onEvent func(string)) *core.Investigation {
+	b.recordEnter()
+	defer b.inFlight.Add(-1)
+	return b.Backend.CollectInvestigation(ctx, target, container, onEvent)
+}
+
+func (b *gatedCountingBackend) ListResources(ctx context.Context, kind, namespace, query string, limit int) core.ToolResult {
+	b.recordEnter()
+	defer b.inFlight.Add(-1)
+	return b.Backend.ListResources(ctx, kind, namespace, query, limit)
+}
+
+func TestConcurrentHandleRequestGateAndStoreSafety(t *testing.T) {
+	backend := &gatedCountingBackend{Backend: demo.New()}
+	srv := NewServer(backend, "0.3.0-dev", true, 30*time.Second)
+
+	// Seed one investigation so concurrent kubix_read_citation readers overlap with writers
+	// and ring-buffer eviction (> maxStoredInvestigations).
+	seedResp := srv.handleRequest(context.Background(), rpcRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`"seed"`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"kubix_collect_bundle","arguments":{"kind":"pod","name":"checkout-7d9b6-x2k9p","format":"md"}}`),
+	})
+	seedText := seedResp.Result.(map[string]any)["content"].([]map[string]any)[0]["text"].(string)
+	var seedEnv struct {
+		InvestigationID string `json:"investigation_id"`
+	}
+	if err := json.Unmarshal([]byte(seedText), &seedEnv); err != nil || seedEnv.InvestigationID == "" {
+		t.Fatalf("seed bundle failed: %v %s", err, seedText)
+	}
+
+	const workers = 36
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var req rpcRequest
+			switch idx % 4 {
+			case 0:
+				req = rpcRequest{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage(fmt.Sprintf(`"collect-%d"`, idx)),
+					Method:  "tools/call",
+					Params:  json.RawMessage(`{"name":"kubix_collect_bundle","arguments":{"kind":"pod","name":"checkout-7d9b6-x2k9p","format":"md"}}`),
+				}
+			case 1:
+				req = rpcRequest{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage(fmt.Sprintf(`"list-%d"`, idx)),
+					Method:  "tools/call",
+					Params:  json.RawMessage(`{"name":"kubix_list_resources","arguments":{"kind":"pods"}}`),
+				}
+			case 2:
+				req = rpcRequest{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage(fmt.Sprintf(`"cit-%d"`, idx)),
+					Method:  "tools/call",
+					Params:  json.RawMessage(fmt.Sprintf(`{"name":"kubix_read_citation","arguments":{"investigation_id":%q,"citation_id":"E1"}}`, seedEnv.InvestigationID)),
+				}
+			default:
+				req = rpcRequest{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage(fmt.Sprintf(`"tools-%d"`, idx)),
+					Method:  "tools/list",
+				}
+			}
+			resp := srv.handleRequest(context.Background(), req)
+			if resp.Error != nil {
+				errCh <- fmt.Errorf("worker %d unexpected RPC error: %+v", idx, resp.Error)
+				return
+			}
+			if idx%4 == 0 || idx%4 == 1 {
+				res, ok := resp.Result.(map[string]any)
+				if !ok || res["isError"] != false {
+					errCh <- fmt.Errorf("worker %d tool failed: %+v", idx, resp.Result)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	if peak := backend.maxSeen.Load(); peak > maxConcurrentCalls {
+		t.Fatalf("concurrency gate exceeded: peak in-flight=%d, max=%d", peak, maxConcurrentCalls)
+	}
+	if peak := backend.maxSeen.Load(); peak == 0 {
+		t.Fatalf("expected backend calls to execute through concurrency gate")
+	}
 }

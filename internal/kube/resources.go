@@ -20,7 +20,7 @@ func timestamp(value metav1.Time) any {
 	if value.IsZero() {
 		return nil
 	}
-	return value.Time.Format(time.RFC3339)
+	return value.Time.UTC().Format(time.RFC3339)
 }
 
 func resourceRef(kind string, meta metav1.ObjectMeta) core.ResourceRef {

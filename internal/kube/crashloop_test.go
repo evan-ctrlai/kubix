@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -557,6 +558,64 @@ func TestReplicaSetBrowserReadsRemainSanitizedAndScoped(t *testing.T) {
 	for _, action := range api.Actions() {
 		if (action.GetVerb() != "get" && action.GetVerb() != "list") || action.GetNamespace() != "apps" || action.GetResource().Resource != "replicasets" {
 			t.Errorf("unexpected operation: %#v", action)
+		}
+	}
+}
+
+func TestTimestampNormalizesNonUTCToUTC(t *testing.T) {
+	est := time.FixedZone("EST", -5*3600)
+	nonUTC := metav1.NewTime(time.Date(2026, 12, 17, 7, 30, 0, 0, est))
+
+	if got := timestamp(nonUTC); got != "2026-12-17T12:30:00Z" {
+		t.Fatalf("timestamp(non-UTC) = %v, want %q", got, "2026-12-17T12:30:00Z")
+	}
+	if got := timestamp(metav1.Time{}); got != nil {
+		t.Fatalf("timestamp(zero) = %v, want nil", got)
+	}
+
+	pod := testPod("checkout", "apps")
+	pod.CreationTimestamp = nonUTC
+	res := podResource(pod)
+	if got := res.Details["created_at"]; got != "2026-12-17T12:30:00Z" {
+		t.Fatalf("podResource created_at = %v, want UTC RFC3339", got)
+	}
+
+	ev := &corev1.Event{
+		ObjectMeta:    metav1.ObjectMeta{Name: "ev-tz", Namespace: "apps", CreationTimestamp: nonUTC},
+		LastTimestamp: nonUTC,
+		Type:          "Warning",
+		Reason:        "BackOff",
+		Message:       "restarting",
+	}
+	evRes := eventResource(ev)
+	if got := evRes.Details["last_timestamp"]; got != "2026-12-17T12:30:00Z" {
+		t.Fatalf("eventResource last_timestamp = %v, want UTC RFC3339", got)
+	}
+}
+
+func TestBoundedLogPayloadWithStatsNormalizesShortMalformedUTF8(t *testing.T) {
+	obs := core.Observation{Title: "Previous logs · app", Format: "log"}
+	raw := "2026-12-17T12:00:01Z INFO bad\xfe byte token=secret123\n2026-12-17T12:00:02Z FATAL: OOMKilled\n"
+	payload, stats := boundedLogPayloadWithStats(raw, &obs)
+
+	if !utf8.ValidString(payload) {
+		t.Fatalf("short malformed UTF-8 log payload remained invalid UTF-8: %q", payload)
+	}
+	if !strings.ContainsRune(payload, '\ufffd') {
+		t.Fatalf("expected invalid byte to be normalized to U+FFFD: %q", payload)
+	}
+	if strings.Contains(payload, "secret123") {
+		t.Fatalf("secret leaked in short malformed UTF-8 log: %q", payload)
+	}
+	if !strings.Contains(payload, "FATAL: OOMKilled") {
+		t.Fatalf("diagnostic line lost after malformed UTF-8 byte: %q", payload)
+	}
+	if stats.Truncations != 0 {
+		t.Fatalf("short log unexpectedly counted truncation: %+v", stats)
+	}
+	for _, note := range obs.Notes {
+		if strings.Contains(note, "exceeded 16 KB") {
+			t.Fatalf("short log unexpectedly recorded 16 KB truncation note: %v", obs.Notes)
 		}
 	}
 }
