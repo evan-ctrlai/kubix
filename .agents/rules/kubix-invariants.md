@@ -1,3 +1,9 @@
+---
+trigger: glob
+description: "Kubix security, trust-boundary, and zero-alloc redaction invariants."
+globs: "internal/redact/**, internal/mcp/**, internal/kube/**, internal/bundle/**"
+---
+
 # Kubix Security and Performance Invariants
 
 These invariants guard the read-only Kubernetes investigation engine across the
