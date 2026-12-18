@@ -269,6 +269,32 @@ func TestFailClosedStartup(t *testing.T) {
 	}
 }
 
+func TestUnknownFlagWritesZeroBytesToStdout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, kubixBin, "mcp", "--bogus")
+	cmd.Stdin = strings.NewReader("")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("expected kubix mcp --bogus to exit non-zero, got 0 (stdout=%q stderr=%q)", stdout.String(), stderr.String())
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("expected exit code 2, got err=%v (stderr=%q)", err, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected 0 bytes on stdout for unknown flag, got %d bytes: %q", stdout.Len(), stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "bogus") {
+		t.Fatalf("expected unknown flag error on stderr, got %q", stderr.String())
+	}
+}
+
 func TestProtocolFramingNotificationsAndIDRoundTrip(t *testing.T) {
 	// Part 1: Verify initialize + notifications/initialized followed by EOF emits
 	// strictly 1 response line and 0 stray bytes (no startup logs, no null frames).

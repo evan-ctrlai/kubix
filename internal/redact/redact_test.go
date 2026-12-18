@@ -419,6 +419,61 @@ func TestKeyValueEscapedQuotesAndTrailingBackslash(t *testing.T) {
 	}
 }
 
+func TestBoundWithFlagAndTextWithStatsIdempotency(t *testing.T) {
+	// Exact fuzz regression plus boundary cases around truncation marker lengths
+	// and truncation-induced secret/placeholder boundaries.
+	cases := []struct {
+		name     string
+		in       string
+		maxChars int
+		wantOut  string
+		wantSpec bool // whether to assert exact wantOut
+	}{
+		{name: "akia-21-at-20", in: "AKIA00000000000000000", maxChars: 20, wantOut: "AKIA0000\n[TRUNCATED]", wantSpec: true},
+		{name: "akia-word-boundary-at-budget", in: "AKIA00000000000000000xxxxxxxxxxxx", maxChars: 32, wantOut: "[REDACTED]\n[TRUNCATED]", wantSpec: true},
+		{name: "max-zero-nonempty", in: "AKIA00000000000000000", maxChars: 0, wantOut: "", wantSpec: true},
+		{name: "max-zero-empty", in: "", maxChars: 0, wantOut: "", wantSpec: true},
+		{name: "max-below-marker-1", in: "AKIA00000000000000000", maxChars: 1, wantOut: "", wantSpec: true},
+		{name: "max-below-marker-10", in: "AKIA00000000000000000", maxChars: 10, wantOut: "", wantSpec: true},
+		{name: "max-exact-marker-11", in: "AKIA00000000000000000", maxChars: 11, wantOut: "[TRUNCATED]", wantSpec: true},
+		{name: "max-exact-line-marker-12", in: "AKIA00000000000000000", maxChars: 12, wantOut: "[TRUNCATED]", wantSpec: true},
+		{name: "max-just-above-line-marker-13", in: "AKIA00000000000000000", maxChars: 13, wantOut: "A\n[TRUNCATED]", wantSpec: true},
+		{name: "short-fits-within-small-max", in: "hello", maxChars: 5, wantOut: "hello", wantSpec: true},
+		{name: "utf8-exact-rune-fit", in: strings.Repeat("界", 10), maxChars: 10, wantOut: strings.Repeat("界", 10), wantSpec: true},
+		{name: "utf8-over-small-max", in: strings.Repeat("界", 11), maxChars: 10, wantOut: "", wantSpec: true},
+		{name: "utf8-over-marker-11", in: strings.Repeat("界", 12), maxChars: 11, wantOut: "[TRUNCATED]", wantSpec: true},
+		{name: "utf8-bounded-with-marker", in: strings.Repeat("界", 15), maxChars: 14, wantOut: "界界\n[TRUNCATED]", wantSpec: true},
+		{name: "dangling-password-before-marker", in: "1234567890 password=secret1234567890     ", maxChars: 32, wantOut: "1234567890 password\n[TRUNCATED]", wantSpec: true},
+		{name: "dangling-cookie-before-marker", in: "12345678901 cookie: secret1234567890\nmore", maxChars: 31, wantOut: "12345678901 cookie\n[TRUNCATED]", wantSpec: true},
+		{name: "cut-inside-redacted-placeholder", in: "123456 password=secret trailing text", maxChars: 30, wantOut: "123456 password\n[TRUNCATED]", wantSpec: true},
+		{name: "ansi-formed-unicode-fold-sig", in: "\xc5\x1b[0m\xbf" + "ig=secret", maxChars: 100, wantOut: "\u017fig=[REDACTED]", wantSpec: true},
+		{name: "real-aws-key-at-20", in: "AKIA" + "IOSFODNN7EXAMPLE", maxChars: 20, wantOut: "[REDACTED]", wantSpec: true},
+		{name: "real-aws-key-with-tail-at-20", in: "AKIA" + "IOSFODNN7EXAMPLE extra stuff", maxChars: 20, wantOut: "[TRUNCATED]", wantSpec: true},
+		{name: "signed-url-slash-before-url-creds", in: "A://0:&sig=/\"@", maxChars: -1, wantOut: "A://[REDACTED]@", wantSpec: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out1, _ := TextWithStats(tc.in, tc.maxChars)
+			if tc.wantSpec && out1 != tc.wantOut {
+				t.Fatalf("TextWithStats(%q, %d) = %q, want %q", tc.in, tc.maxChars, out1, tc.wantOut)
+			}
+			if tc.maxChars >= 0 && utf8.RuneCountInString(out1) > tc.maxChars {
+				t.Fatalf("output %q has %d runes > maxChars %d", out1, utf8.RuneCountInString(out1), tc.maxChars)
+			}
+			if utf8.ValidString(tc.in) && !utf8.ValidString(out1) {
+				t.Fatalf("valid UTF-8 input produced invalid UTF-8 output %q", out1)
+			}
+			out2, stats2 := TextWithStats(out1, tc.maxChars)
+			if out2 != out1 {
+				t.Fatalf("non-idempotent TextWithStats(%q, %d): pass1=%q pass2=%q", tc.in, tc.maxChars, out1, out2)
+			}
+			if stats2 != (Stats{}) {
+				t.Fatalf("second pass mutated stats for %q (maxChars=%d): %+v", out1, tc.maxChars, stats2)
+			}
+		})
+	}
+}
+
 func FuzzRedactTextWithStats(f *testing.F) {
 	f.Add("", 16000)
 	f.Add("abc\xc2", 100)
@@ -430,6 +485,16 @@ func FuzzRedactTextWithStats(f *testing.F) {
 	f.Add("Authorization: Bearer tok123\u0085\u009f", 20)
 	f.Add("https://user:pass@db:5432/app?sig=abc&access_token=xyz", 0)
 	f.Add("Ba\u017fic dXNlcjpwYXNz to\u212aen=secret", 100)
+	f.Add("AKIA00000000000000000", 20)
+	f.Add("AKIA00000000000000000", 12)
+	f.Add("AKIA00000000000000000", 11)
+	f.Add("AKIA00000000000000000", 10)
+	f.Add("AKIA00000000000000000", 0)
+	f.Add("AKIA00000000000000000xxxxxxxxxxxx", 32)
+	f.Add("1234567890 password=secret1234567890     ", 32)
+	f.Add("12345678901 cookie: secret1234567890\nmore", 31)
+	f.Add("123456 password=secret trailing text", 30)
+	f.Add("A://0:&sig=/\"@", -1)
 
 	f.Fuzz(func(t *testing.T, s string, maxChars int) {
 		if maxChars < -1 {
@@ -438,9 +503,15 @@ func FuzzRedactTextWithStats(f *testing.F) {
 			maxChars = maxChars % 4097
 		}
 		out1, _ := TextWithStats(s, maxChars)
-		out2, _ := TextWithStats(out1, maxChars)
+		if maxChars >= 0 && utf8.RuneCountInString(out1) > maxChars {
+			t.Fatalf("TextWithStats(%q, %d) exceeded maxChars: %d runes in %q", s, maxChars, utf8.RuneCountInString(out1), out1)
+		}
+		out2, stats2 := TextWithStats(out1, maxChars)
 		if out2 != out1 {
 			t.Fatalf("non-idempotent TextWithStats(%q, %d): pass1=%q pass2=%q", s, maxChars, out1, out2)
+		}
+		if stats2 != (Stats{}) {
+			t.Fatalf("second pass mutated stats for TextWithStats(%q, %d): out=%q stats2=%+v", s, maxChars, out1, stats2)
 		}
 		if hasControlChar(out1) {
 			t.Fatalf("control char survived in %q (from %q)", out1, s)

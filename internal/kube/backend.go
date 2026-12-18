@@ -445,12 +445,14 @@ func (b *Backend) PodLogs(ctx context.Context, namespace, pod, container string,
 	if final.UID != obj.UID || final.Name != obj.Name || final.Namespace != obj.Namespace {
 		return invalid(tool, "pod was replaced during collection; ambiguous log samples were discarded")
 	}
-	truncated := len(logs) > logBytes
-	if truncated {
-		logs = logs[:logBytes]
+	bounded, truncated := redact.TruncateUTF8Bytes(logs, logBytes, "")
+	redacted := redact.Text(bounded, -1)
+	if trimmed, overflow := redact.TruncateUTF8String(redacted, logBytes, ""); overflow {
+		redacted = trimmed
+		truncated = true
 	}
 	return core.ToolResult{Tool: tool, Resources: []core.Resource{resource}, Data: map[string]any{
-		"logs": redact.Text(string(logs), logBytes), "container": container,
+		"logs": redacted, "container": container,
 		"previous": previous, "pod_uid": string(obj.UID), "tail_lines": 100,
 		"limit_bytes": logBytes, "since_seconds": 900, "bounded_sample": true,
 		"truncated": truncated,

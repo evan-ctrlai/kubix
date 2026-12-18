@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -179,12 +180,18 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	opts, err := Parse(args, stdout)
+	var parseOut bytes.Buffer
+	opts, err := Parse(args, &parseOut)
 	if errors.Is(err, flag.ErrHelp) {
+		_, _ = stdout.Write(parseOut.Bytes())
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		if parseOut.Len() > 0 {
+			_, _ = stderr.Write(parseOut.Bytes())
+		} else {
+			fmt.Fprintln(stderr, err)
+		}
 		return 2
 	}
 	if opts.Version {
