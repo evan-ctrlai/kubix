@@ -90,8 +90,47 @@ page. Each page replaces the rows rather than accumulating an unbounded list.
 Ctrl+R starts again from the first page. Paging tokens can expire as cluster
 state changes; refresh rather than treating an incomplete page as a full inventory.
 
-Resource browsing, log inspection, and captured CrashLoop investigations work
-without a model endpoint. General questions require a configured model.
+Resource browsing, log inspection, and captured investigations (press **`i`** on any selected Pod, Deployment, StatefulSet, DaemonSet, Job, Service, or Node) work without a model endpoint. General natural-language questions require a configured model.
+
+## Headless CLI (`kubix collect` & `kubix ask`)
+
+Generate a redacted, `[E#]`-cited incident bundle without opening the TUI:
+
+```sh
+# Concise Slack/Jira/PagerDuty handover (default: --format md)
+kubix collect -n prod deploy/payments
+
+# Structured schema-versioned JSON bundle (kubix.bundle/v1) with redaction counts
+kubix collect -n prod pod/checkout-7d9b6-x2k9p --container checkout --format json --out bundle.json
+
+# Namespace-wide incident snapshot (unhealthy Pods, degraded Deployments, Warning events)
+kubix collect -n prod
+
+# Try offline without a kubeconfig
+kubix collect --demo pod/checkout-7d9b6-x2k9p
+```
+
+Supported target aliases: `po`/`pod`/`pods`, `deploy`/`deployment`/`deployments`, `sts`/`statefulset`/`statefulsets`, `ds`/`daemonset`/`daemonsets`, `job`/`jobs`, `svc`/`service`/`services`, `no`/`node`/`nodes`, and `ns`/`namespace`. Use `--verbose` to append captured source listings and log previews to Markdown output, and `-q`/`--quiet` to suppress `stderr` progress lines.
+
+Ask a single grounded question non-interactively:
+
+```sh
+kubix ask -n prod --target pod/orders-web "is this pod healthy?"
+kubix ask --demo --no-model --format json "why is checkout restarting?"
+```
+
+Exit codes: `0` completed, `1` runtime/capture error, `2` usage/configuration error.
+
+## Local Read-Only MCP Server (`kubix mcp`)
+
+Expose Kubix's pinned read-only tools over local stdio JSON-RPC 2.0 for coding agents:
+
+```sh
+kubix mcp --kubeconfig /path/to/reader-config --context staging --namespace payments
+kubix mcp --demo
+```
+
+`kubix mcp` requires an explicit `--context` (or `--demo`) by default; pass `--allow-current-context` to explicitly opt in to the active kubeconfig context. See [docs/mcp.md](mcp.md) for client setup snippets and the full tool catalog.
 
 ## Connect an open-weight model
 
