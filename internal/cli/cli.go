@@ -24,7 +24,7 @@ import (
 
 // Build metadata overridden via -ldflags during tagged releases.
 var (
-	Version = "0.2.0-dev"
+	Version = "0.3.0-dev"
 	Commit  = "none"
 	Date    = "unknown"
 )
@@ -37,14 +37,32 @@ func versionLine() string {
 }
 
 type Options struct {
+	Command                                         string
+	Args                                            []string
 	Demo, AllNamespaces, Version                    bool
 	NamespaceExplicit                               bool
+	Verbose, Quiet, NoModel                         bool
 	Context, Namespace, Kubeconfig, ModelURL, Model string
+	Format, OutPath, Container, Target              string
 	ModelTimeout, InvestigationTimeout              time.Duration
 }
 
 func Parse(args []string, output io.Writer) (Options, error) {
 	var opts Options
+	command, rawArgs := extractSubcommand(args)
+	opts.Command = command
+	if command == "version" {
+		if len(rawArgs) > 0 && (rawArgs[0] == "-h" || rawArgs[0] == "--help") {
+			fmt.Fprintln(output, "Usage: kubix version\n\nPrint Kubix build version information.")
+			return opts, flag.ErrHelp
+		}
+		if len(rawArgs) > 0 {
+			return opts, errors.New("kubix version takes no arguments")
+		}
+		opts.Version = true
+		return opts, nil
+	}
+
 	flags := flag.NewFlagSet("kubix", flag.ContinueOnError)
 	flags.SetOutput(output)
 	flags.BoolVar(&opts.Demo, "demo", false, "Use the synthetic cluster and offline scripted investigator")
@@ -60,15 +78,42 @@ func Parse(args []string, output io.Writer) (Options, error) {
 	defaults := config.DefaultModelSettings()
 	flags.DurationVar(&opts.ModelTimeout, "model-timeout", defaults.Timeout, "Deadline for each model request, e.g. 300s for CPU inference")
 	flags.DurationVar(&opts.InvestigationTimeout, "investigation-timeout", defaults.InvestigationTimeout, "Total investigation deadline; must cover the model timeout")
+
+	if command == "collect" || command == "ask" {
+		defaultFormat := "md"
+		if command == "ask" {
+			defaultFormat = "text"
+		}
+		flags.StringVar(&opts.Format, "format", defaultFormat, "Output format (collect: md|json, ask: text|json)")
+		flags.StringVar(&opts.Format, "o", defaultFormat, "Output format shorthand (collect: md|json, ask: text|json)")
+		flags.StringVar(&opts.OutPath, "out", "", "Write output to a file path (0600 permissions) instead of stdout")
+		flags.BoolVar(&opts.Quiet, "quiet", false, "Suppress progress messages on stderr")
+		flags.BoolVar(&opts.Quiet, "q", false, "Suppress progress messages on stderr (shorthand)")
+	}
+	if command == "collect" {
+		flags.StringVar(&opts.Container, "container", "", "Explicit container name for multi-container pod collection")
+		flags.BoolVar(&opts.Verbose, "verbose", false, "Include captured source list and log excerpts in Markdown output")
+	}
+	if command == "ask" {
+		flags.StringVar(&opts.Target, "target", "", "Optional target workload scope, e.g. pod/orders-web")
+		flags.BoolVar(&opts.NoModel, "no-model", false, "Disable model calls even if KUBIX_MODEL_BASE_URL is configured")
+	}
+
 	flags.Usage = func() {
-		fmt.Fprintln(output, "Kubix - ask questions and explore Kubernetes\n\nUsage: kubix [options]")
+		printUsage(output, command)
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args); err != nil {
+
+	parseArgs := rawArgs
+	if command != "" {
+		parseArgs = reorderSubcommandArgs(rawArgs, flags)
+	}
+	if err := flags.Parse(parseArgs); err != nil {
 		return opts, err
 	}
-	if len(flags.Args()) > 0 {
-		return opts, errors.New("unexpected positional arguments; use --help")
+	opts.Args = flags.Args()
+	if command == "" && len(opts.Args) > 0 {
+		return opts, errors.New("unexpected positional arguments; use --help (or subcommands: collect, ask, version)")
 	}
 
 	flags.Visit(func(f *flag.Flag) {
@@ -87,6 +132,32 @@ func Parse(args []string, output io.Writer) (Options, error) {
 	}
 	if opts.ModelTimeout <= 0 || opts.InvestigationTimeout < opts.ModelTimeout {
 		return opts, errors.New("model timeout must be positive and within the investigation timeout")
+	}
+	if command == "collect" {
+		f := strings.ToLower(strings.TrimSpace(opts.Format))
+		if f == "markdown" {
+			f = "md"
+		}
+		if f != "md" && f != "json" && f != "text" {
+			return opts, fmt.Errorf("invalid --format %q for collect (use md or json)", opts.Format)
+		}
+		opts.Format = f
+		if len(opts.Args) > 2 {
+			return opts, errors.New("kubix collect accepts at most one target (e.g. deploy/payments or deploy payments)")
+		}
+	}
+	if command == "ask" {
+		f := strings.ToLower(strings.TrimSpace(opts.Format))
+		if f == "md" || f == "markdown" {
+			f = "text"
+		}
+		if f != "text" && f != "json" {
+			return opts, fmt.Errorf("invalid --format %q for ask (use text or json)", opts.Format)
+		}
+		opts.Format = f
+		if strings.TrimSpace(strings.Join(opts.Args, " ")) == "" {
+			return opts, errors.New("kubix ask requires a question (e.g. kubix ask \"why is checkout restarting?\")")
+		}
 	}
 	return opts, nil
 }
@@ -122,6 +193,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	switch opts.Command {
+	case "collect":
+		return runCollect(ctx, opts, backend, stdout, stderr)
+	case "ask":
+		return runAsk(ctx, opts, backend, settings, stdout, stderr)
+	}
 	investigator := agent.New(backend, settings, opts.Demo)
 	workspace := tui.New(ctx, backend, investigator, opts.Demo)
 	if !opts.Demo {
