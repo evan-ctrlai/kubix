@@ -34,6 +34,8 @@ type evidenceItem struct {
 	investigation *core.Investigation
 	citationID    string
 	turn          int
+	label         string
+	state         string
 }
 
 type capturedEvidence struct {
@@ -59,7 +61,7 @@ func (m *Model) anchorCitations(rendered string, offset, turn int, investigation
 			}
 			x := ansi.StringWidth(plain[:match[0]])
 			width := ansi.StringWidth(plain[match[0]:match[1]])
-			m.citationAnchors = append(m.citationAnchors, citationAnchor{x, offset + row, width, evidenceItem{investigation, id, turn}})
+			m.citationAnchors = append(m.citationAnchors, citationAnchor{x, offset + row, width, evidenceItem{investigation: investigation, citationID: id, turn: turn}})
 			styled := citationLinkStyle.Render(plain[match[0]:match[1]])
 			line = ansi.Cut(line, 0, x) + styled + ansi.Cut(line, x+width, ansi.StringWidth(line))
 		}
@@ -121,14 +123,23 @@ func capturedText(investigation *core.Investigation, observation core.Observatio
 	// Metadata is untrusted cluster/model text, never terminal styling.
 	text := redact.Text(strings.Join(lines, "\n"), 8000)
 	payload := redact.Text(observation.Payload, 16000)
+	var parsedJSON any
+	var parsedOK bool
 	if observation.Format == "json" {
-		var value any
-		if json.Unmarshal([]byte(observation.Payload), &value) == nil {
-			payload = capturedYAML(value)
+		if json.Unmarshal([]byte(observation.Payload), &parsedJSON) == nil {
+			parsedOK = true
+			payload = capturedYAML(parsedJSON)
 		}
 	}
 	if citation.JSONPointer != "" {
-		if value, ok := core.JSONPointerValue(observation.Payload, citation.JSONPointer); ok {
+		var value any
+		var ok bool
+		if parsedOK {
+			value, ok = core.ResolveJSONPointer(parsedJSON, citation.JSONPointer)
+		} else {
+			value, ok = core.JSONPointerValue(observation.Payload, citation.JSONPointer)
+		}
+		if ok {
 			text += "\n\n▸ CITED FIELD " + redact.Text(citation.JSONPointer, 1000) + "\n" + capturedYAML(value)
 		}
 	} else if citation.LineStart > 0 {
@@ -185,8 +196,14 @@ func (m *Model) openEvidenceMenu() {
 			continue
 		}
 		for _, citation := range capture.Citations {
-			if _, _, ok := capture.ResolveCitation(citation.ID); ok {
-				m.evidenceItems = append(m.evidenceItems, evidenceItem{capture, citation.ID, index})
+			if obs, cit, ok := capture.ResolveCitation(citation.ID); ok {
+				m.evidenceItems = append(m.evidenceItems, evidenceItem{
+					investigation: capture,
+					citationID:    citation.ID,
+					turn:          index,
+					label:         oneLine(cit.Label, 200),
+					state:         oneLine(obs.State, 50),
+				})
 			}
 		}
 	}
@@ -244,8 +261,12 @@ func (m *Model) evidenceMenuView() string {
 		style := evidenceRowStyle
 		if index < len(m.evidenceItems) {
 			item := m.evidenceItems[index]
-			observation, citation, _ := item.investigation.ResolveCitation(item.citationID)
-			line = fmt.Sprintf(" %d · [%s] %s · %s", item.turn+1, citation.ID, oneLine(citation.Label, 200), oneLine(observation.State, 50))
+			label, state := item.label, item.state
+			if label == "" && state == "" {
+				observation, citation, _ := item.investigation.ResolveCitation(item.citationID)
+				label, state = oneLine(citation.Label, 200), oneLine(observation.State, 50)
+			}
+			line = fmt.Sprintf(" %d · [%s] %s · %s", item.turn+1, item.citationID, label, state)
 			if index == m.evidenceChoice {
 				style = evidenceSelectedStyle
 			}

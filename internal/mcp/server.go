@@ -232,6 +232,13 @@ func (s *Server) storeInvestigation(inv *core.Investigation) {
 	if inv == nil || inv.ID == "" {
 		return
 	}
+	s.storeInvestigationOwned(inv.Clone())
+}
+
+func (s *Server) storeInvestigationOwned(inv *core.Investigation) {
+	if inv == nil || inv.ID == "" {
+		return
+	}
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if _, exists := s.investigations[inv.ID]; !exists {
@@ -242,7 +249,7 @@ func (s *Server) storeInvestigation(inv *core.Investigation) {
 		}
 		s.invOrder = append(s.invOrder, inv.ID)
 	}
-	s.investigations[inv.ID] = inv.Clone()
+	s.investigations[inv.ID] = inv
 }
 
 func (s *Server) lookupInvestigation(id string) *core.Investigation {

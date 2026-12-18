@@ -67,3 +67,35 @@ func TestAddFocusedCitationsIdempotent(t *testing.T) {
 		t.Fatalf("AddFocusedCitations not idempotent: %d -> %d", count1, len(inv.Citations))
 	}
 }
+
+func BenchmarkBundleBuildAndRenderMarkdown(b *testing.B) {
+	inv := core.NewKindInvestigation("pod", "prod-us", "payments", core.ResourceRef{Kind: "pods", Namespace: "payments", Name: "checkout-7d9b6-x2k9p", UID: "pod-1"})
+	inv.AddObservation(core.Observation{
+		Title: "Pod snapshot", Source: "kubernetes/pods", Ref: inv.Target, State: "captured", Format: "json",
+		Payload: `{"ref":{"kind":"pods","namespace":"payments","name":"checkout-7d9b6-x2k9p","uid":"pod-1"},"status":"CrashLoopBackOff","summary":"0/1 ready · 12 restarts","details":{"conditions":[{"type":"Initialized","status":"True","reason":"","message":""},{"type":"Ready","status":"False","reason":"ContainersNotReady","message":"containers with unready status: [checkout]"}],"containers":[{"name":"checkout","kind":"regular","ready":false,"restart_count":12,"state":{"waiting":{"reason":"CrashLoopBackOff","message":"back-off 5m0s restarting failed container"}},"last_state":{"terminated":{"reason":"OOMKilled","exit_code":137}},"resources":{"limits":{"memory":"256Mi"}}}]}}`,
+	})
+	inv.AddObservation(core.Observation{
+		Title: "ReplicaSet owner", Source: "kubernetes/replicasets", Ref: core.ResourceRef{Kind: "replicasets", Namespace: "payments", Name: "checkout-7d9b6", UID: "rs-1"}, State: "captured", Format: "json",
+		Payload: `{"ref":{"kind":"replicasets","namespace":"payments","name":"checkout-7d9b6","uid":"rs-1"},"status":"Progressing","summary":"0/1 ready · revision 7","details":{"ready_replicas":0,"desired_replicas":1}}`,
+	})
+	inv.AddObservation(core.Observation{
+		Title: "Deployment owner", Source: "kubernetes/deployments", Ref: core.ResourceRef{Kind: "deployments", Namespace: "payments", Name: "checkout", UID: "dep-1"}, State: "captured", Format: "json",
+		Payload: `{"ref":{"kind":"deployments","namespace":"payments","name":"checkout","uid":"dep-1"},"status":"Progressing","summary":"0/1 available · revision 7","details":{"ready_replicas":0,"desired_replicas":1}}`,
+	})
+	inv.AddObservation(core.Observation{
+		Title: "Previous logs · checkout", Source: "kubernetes/pods/log", Ref: inv.Target, State: "sampled", Format: "log",
+		Query:   "GET pod/log previous=true",
+		Payload: "2026-11-13T15:30:00Z INFO starting checkout service\n2026-11-13T15:30:01Z FATAL: required setting DATABASE_URL is missing\n2026-11-13T15:30:01Z application exiting with code 1\n",
+	})
+	inv.AddObservation(core.Observation{
+		Title: "Pod events", Source: "kubernetes/events", Ref: inv.Target, State: "sampled", Format: "json",
+		Payload: `{"events":[{"ref":{"kind":"events","namespace":"payments","name":"ev-1"},"status":"Warning","summary":"BackOff: restarting failed container checkout"}],"matched_count":1,"truncated":false}`,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		bnd := Build(inv, "0.3.0-dev", false)
+		_ = RenderMarkdown(bnd, false)
+	}
+}

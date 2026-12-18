@@ -115,3 +115,53 @@ func TestMCPScopeEscapeSecretRejectionAndUnknownTools(t *testing.T) {
 		}
 	}
 }
+
+func TestToolJSONTruncatesOnUTF8Boundary(t *testing.T) {
+	// Multi-byte UTF-8 rune ("·" is 2 bytes) repeated past the 64 KiB MCP budget.
+	big := strings.Repeat("·", maxResponseBytes)
+	res := toolJSON(map[string]any{"payload": big}, false)
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if !strings.Contains(text, "TRUNCATED TO 64 KiB MCP RESPONSE BUDGET") {
+		t.Fatal("expected truncation marker")
+	}
+	if !strings.HasPrefix(text, "{\n") || !strings.Contains(text, "·") {
+		t.Fatal("unexpected truncated payload prefix")
+	}
+	// Ensure valid UTF-8 after slicing.
+	for _, r := range text {
+		if r == '\ufffd' {
+			t.Fatal("truncation split a multi-byte UTF-8 rune")
+		}
+	}
+}
+
+func BenchmarkMCPCollectBundleAndReadCitation(b *testing.B) {
+	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second)
+	listReq := rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "tools/list"}
+	collectReq := rpcRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("2"),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"kubix_collect_bundle","arguments":{"kind":"pod","name":"checkout-7d9b6-x2k9p","format":"md"}}`),
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = srv.handleRequest(context.Background(), listReq)
+		resp := srv.handleRequest(context.Background(), collectReq)
+		text := resp.Result.(map[string]any)["content"].([]map[string]any)[0]["text"].(string)
+		var env struct {
+			InvestigationID string `json:"investigation_id"`
+		}
+		if err := json.Unmarshal([]byte(text), &env); err != nil || env.InvestigationID == "" {
+			b.Fatalf("unexpected mcp bundle response: %v", err)
+		}
+		readReq := rpcRequest{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("3"),
+			Method:  "tools/call",
+			Params:  json.RawMessage(`{"name":"kubix_read_citation","arguments":{"investigation_id":"` + env.InvestigationID + `","citation_id":"E1"}}`),
+		}
+		_ = srv.handleRequest(context.Background(), readReq)
+	}
+}

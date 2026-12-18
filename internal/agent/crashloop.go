@@ -17,8 +17,11 @@ import (
 
 var _ core.ResourceInvestigator = (*Investigator)(nil)
 
-var investigationReferences = regexp.MustCompile(`\[(?:E|R)\d+\]`)
-var questionWords = regexp.MustCompile(`[a-z0-9][a-z0-9.-]*`)
+var (
+	investigationReferences = regexp.MustCompile(`\[(?:E|R)\d+\]`)
+	questionWords           = regexp.MustCompile(`[a-z0-9][a-z0-9.-]*`)
+	questionStopWords       = map[string]bool{"why": true, "is": true, "are": true, "my": true, "the": true, "a": true, "an": true, "pod": true, "pods": true, "container": true, "containers": true, "app": true, "application": true, "service": true, "keeps": true, "keep": true, "crashing": true, "crashloop": true, "crashloopbackoff": true, "restart": true, "restarts": true, "restarting": true, "investigate": true, "failing": true, "this": true, "selected": true, "it": true, "s": true, "was": true, "were": true, "healthy": true, "earlier": true, "before": true, "again": true, "now": true, "please": true, "can": true, "you": true, "does": true, "do": true, "and": true, "what": true, "wrong": true, "with": true, "in": true, "on": true, "for": true}
+)
 
 func crashLoopQuestion(question string, selected *core.ResourceRef) bool {
 	q := strings.ToLower(question)
@@ -57,11 +60,10 @@ func (i *Investigator) Investigate(ctx context.Context, target core.ResourceRef,
 
 func (i *Investigator) investigateQuestion(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
 	q := strings.ToLower(question)
-	stopWords := map[string]bool{"why": true, "is": true, "are": true, "my": true, "the": true, "a": true, "an": true, "pod": true, "pods": true, "container": true, "containers": true, "app": true, "application": true, "service": true, "keeps": true, "keep": true, "crashing": true, "crashloop": true, "crashloopbackoff": true, "restart": true, "restarts": true, "restarting": true, "investigate": true, "failing": true, "this": true, "selected": true, "it": true, "s": true, "was": true, "were": true, "healthy": true, "earlier": true, "before": true, "again": true, "now": true, "please": true, "can": true, "you": true, "does": true, "do": true, "and": true, "what": true, "wrong": true, "with": true, "in": true, "on": true, "for": true}
 	words := []string{}
 	for _, word := range questionWords.FindAllString(q, -1) {
 		word = strings.TrimRight(word, ".")
-		if word != "" && !stopWords[word] {
+		if word != "" && !questionStopWords[word] {
 			words = append(words, word)
 		}
 	}

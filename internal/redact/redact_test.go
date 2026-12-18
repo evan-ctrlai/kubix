@@ -156,6 +156,16 @@ func BenchmarkRedactTextPlain(b *testing.B) {
 	}
 }
 
+func TestC1ControlAndContainsFoldASCIINonLetter(t *testing.T) {
+	out, st := TextWithStats("ok\u0085next", 100)
+	if out != "oknext" || st.ControlsStripped != 1 {
+		t.Fatalf("C1 control not stripped cleanly: %q %+v", out, st)
+	}
+	if containsFoldASCII("?token=abc", "_token=") {
+		t.Fatal("containsFoldASCII matched '?' against '_'")
+	}
+}
+
 func BenchmarkRedactTextSecrets(b *testing.B) {
 	sample := "\x1b[31mERROR\x1b[0m db connect failed password=\"super secret\" token=abc123 Authorization: Bearer aaa.bbb.ccc uri=postgresql://alice:pass@db:5432/app jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJldmFuIn0.signature"
 	b.ReportAllocs()

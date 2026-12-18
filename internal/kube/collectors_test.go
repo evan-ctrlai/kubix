@@ -300,3 +300,44 @@ func TestCollectNamespaceSortsUnhealthyBeforeTruncation(t *testing.T) {
 		t.Fatalf("critical CrashLoopBackOff pod was dropped by truncation: %s", podsObs.Payload)
 	}
 }
+
+func BenchmarkCollectNamespace100Pods(b *testing.B) {
+	objs := make([]runtime.Object, 0, 140)
+	for i := 0; i < 75; i++ {
+		name := "healthy-" + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps", UID: types.UID("hp-" + name)},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "busybox:1.37"}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true, RestartCount: 0}}},
+		})
+	}
+	for i := 0; i < 25; i++ {
+		name := "unhealthy-" + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		reason := "ImagePullBackOff"
+		if i%3 == 0 {
+			reason = "CrashLoopBackOff"
+		}
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps", UID: types.UID("up-" + name)},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "busybox:1.37"}}},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: false, RestartCount: int32(i + 1), State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}},
+			},
+		})
+	}
+	for i := 0; i < 40; i++ {
+		name := "ev-" + string(rune('0'+i/10)) + string(rune('0'+i%10))
+		objs = append(objs, &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps", UID: types.UID("ev-" + name)},
+			Type:       "Warning", Reason: "BackOff", Message: "Back-off restarting failed container app in pod " + name,
+		})
+	}
+	backend := NewWithClient(fake.NewClientset(objs...), "test", "apps")
+	target := core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = backend.CollectInvestigation(context.Background(), target, "", nil)
+	}
+}
