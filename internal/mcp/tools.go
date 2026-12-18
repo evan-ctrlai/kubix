@@ -32,10 +32,20 @@ var allowedResourceKindSet = map[string]bool{
 	"events": true, "nodes": true,
 }
 
-var cachedToolCatalog = buildToolCatalog()
+var cachedToolsListJSON = mustMarshalToolsList(buildToolCatalog())
 
-func toolCatalog() []map[string]any {
-	return cachedToolCatalog
+func mustMarshalToolsList(tools []map[string]any) []byte {
+	data, err := json.Marshal(map[string]any{"tools": tools})
+	if err != nil {
+		panic("kubix mcp: failed to encode static tool catalog: " + err.Error())
+	}
+	return data
+}
+
+// toolsListResult returns an isolated JSON copy of the static tool catalog so
+// callers cannot mutate shared catalog maps or backing slices in place.
+func toolsListResult() json.RawMessage {
+	return json.RawMessage(bytes.Clone(cachedToolsListJSON))
 }
 
 func buildToolCatalog() []map[string]any {
