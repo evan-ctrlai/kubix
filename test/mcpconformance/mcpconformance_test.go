@@ -81,11 +81,28 @@ type toolCallResult struct {
 	} `json:"content"`
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type mcpProc struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
-	stderr  *bytes.Buffer
+	stderr  *lockedBuffer
 	writeMu sync.Mutex
 	cancel  context.CancelFunc
 	closed  bool
@@ -105,8 +122,8 @@ func startMCPBinary(t *testing.T, args ...string) *mcpProc {
 		cancel()
 		t.Fatalf("StdoutPipe: %v", err)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatalf("Start kubix %v: %v", args, err)
@@ -115,7 +132,7 @@ func startMCPBinary(t *testing.T, args ...string) *mcpProc {
 		cmd:    cmd,
 		stdin:  stdin,
 		stdout: bufio.NewReaderSize(stdoutPipe, 256*1024),
-		stderr: &stderr,
+		stderr: stderr,
 		cancel: cancel,
 	}
 	t.Cleanup(func() {
@@ -128,12 +145,19 @@ func startMCPBinary(t *testing.T, args ...string) *mcpProc {
 	return p
 }
 
-func (p *mcpProc) sendRaw(t *testing.T, line string) {
-	t.Helper()
+func (p *mcpProc) sendRaw(line string) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	if _, err := io.WriteString(p.stdin, line+"\n"); err != nil {
-		t.Fatalf("write stdin failed: %v (stderr=%s)", err, p.stderr.String())
+		return fmt.Errorf("write stdin failed: %w (stderr=%s)", err, p.stderr.String())
+	}
+	return nil
+}
+
+func (p *mcpProc) mustSendRaw(t *testing.T, line string) {
+	t.Helper()
+	if err := p.sendRaw(line); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -174,6 +198,7 @@ func (p *mcpProc) closeAndWait(t *testing.T) error {
 		return err
 	case <-time.After(5 * time.Second):
 		_ = p.cmd.Process.Kill()
+		<-done
 		t.Fatalf("process hung after stdin closed (stderr=%s)", p.stderr.String())
 		return nil
 	}
@@ -296,13 +321,13 @@ func TestProtocolFramingNotificationsAndIDRoundTrip(t *testing.T) {
 	t.Run("string-and-integer-ids", func(t *testing.T) {
 		p := startMCPBinary(t, "mcp", "--demo")
 
-		p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`)
+		p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`)
 		initFrame, _ := p.readFrame(t)
 		if string(initFrame.ID) != "1" || initFrame.Error != nil {
 			t.Fatalf("initialize failed: %+v", initFrame)
 		}
 
-		p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+		p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 		idCases := []string{
 			`0`,
@@ -313,7 +338,7 @@ func TestProtocolFramingNotificationsAndIDRoundTrip(t *testing.T) {
 			`"id with spaces"`,
 		}
 		for _, wantID := range idCases {
-			p.sendRaw(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"ping"}`, wantID))
+			p.mustSendRaw(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"ping"}`, wantID))
 			frame, raw := p.readFrame(t)
 			if frame.Error != nil {
 				t.Fatalf("ping for id=%s returned error: %+v", wantID, frame.Error)
@@ -332,9 +357,9 @@ func TestProtocolFramingNotificationsAndIDRoundTrip(t *testing.T) {
 func TestToolsListConsistentAcrossRepeatedCalls(t *testing.T) {
 	p := startMCPBinary(t, "mcp", "--demo")
 
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	_, _ = p.readFrame(t)
-	p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 	wantTools := map[string]bool{
 		"kubix_collect_bundle": true,
@@ -346,7 +371,7 @@ func TestToolsListConsistentAcrossRepeatedCalls(t *testing.T) {
 
 	var baseline string
 	for i := 1; i <= 5; i++ {
-		p.sendRaw(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":"list-%d","method":"tools/list"}`, i))
+		p.mustSendRaw(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":"list-%d","method":"tools/list"}`, i))
 		frame, _ := p.readFrame(t)
 		if frame.Error != nil {
 			t.Fatalf("tools/list call %d failed: %+v", i, frame.Error)
@@ -448,9 +473,9 @@ func TestPinnedNamespaceScopeRejectsOutOfScopeIncludingNodes(t *testing.T) {
 	kubeconfigPath := writeTestKubeconfig(t, srv.URL, "pinned-ctx", "default")
 	p := startMCPBinary(t, "mcp", "--kubeconfig", kubeconfigPath, "--context", "pinned-ctx", "-n", pinnedNS)
 
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	_, _ = p.readFrame(t)
-	p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 	outOfScopeCalls := []struct {
 		desc string
@@ -480,7 +505,7 @@ func TestPinnedNamespaceScopeRejectsOutOfScopeIncludingNodes(t *testing.T) {
 			"method":  "tools/call",
 			"params":  map[string]any{"name": tc.tool, "arguments": tc.args},
 		})
-		p.sendRaw(t, string(reqBytes))
+		p.mustSendRaw(t, string(reqBytes))
 		frame, _ := p.readFrame(t)
 		res := parseToolResult(t, frame)
 		if !res.IsError {
@@ -511,7 +536,7 @@ func TestPinnedNamespaceScopeRejectsOutOfScopeIncludingNodes(t *testing.T) {
 			"method":  "tools/call",
 			"params":  map[string]any{"name": tc.tool, "arguments": tc.args},
 		})
-		p.sendRaw(t, string(reqBytes))
+		p.mustSendRaw(t, string(reqBytes))
 		frame, _ := p.readFrame(t)
 		res := parseToolResult(t, frame)
 		if res.IsError {
@@ -524,12 +549,18 @@ func TestPinnedNamespaceScopeRejectsOutOfScopeIncludingNodes(t *testing.T) {
 	}
 }
 
-func TestConcurrentToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
+// TestPipelinedBurstToolRequestsNoInterleavingOrDeadlock verifies pipelined stdio
+// burst framing against the compiled binary: Server.Serve processes stdin frames
+// sequentially, so blasting a multi-request burst while reading stdout concurrently
+// exercises pipe buffering, newline framing, and ID matching without interleaving,
+// frame corruption, or deadlock. Direct concurrent handleRequest synchronization
+// (s.gate / s.storeMu) is covered in internal/mcp/server_test.go.
+func TestPipelinedBurstToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
 	p := startMCPBinary(t, "mcp", "--demo")
 
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	_, _ = p.readFrame(t)
-	p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 	const totalRequests = 12
 	type received struct {
@@ -538,7 +569,7 @@ func TestConcurrentToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
 	}
 	gotCh := make(chan received, totalRequests)
 
-	// Concurrently read stdout frames while worker goroutines blast requests onto stdin.
+	// Concurrently read stdout frames while worker goroutines pipeline a burst onto stdin.
 	go func() {
 		for i := 0; i < totalRequests; i++ {
 			line, err := p.stdout.ReadString('\n')
@@ -556,9 +587,10 @@ func TestConcurrentToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
 	}()
 
 	var wg sync.WaitGroup
+	sendErrCh := make(chan error, totalRequests)
 	expectedIDs := make(map[string]bool, totalRequests)
 	for i := 0; i < totalRequests; i++ {
-		idJSON := fmt.Sprintf(`"conc-%02d"`, i)
+		idJSON := fmt.Sprintf(`"burst-%02d"`, i)
 		if i%2 == 1 {
 			idJSON = fmt.Sprintf(`%d`, 1000+i)
 		}
@@ -578,10 +610,16 @@ func TestConcurrentToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
 			default:
 				req = fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"kubix_pod_logs","arguments":{"pod":"checkout-7d9b6-x2k9p","container":"checkout"}}}`, idRaw)
 			}
-			p.sendRaw(t, req)
+			if err := p.sendRaw(req); err != nil {
+				sendErrCh <- err
+			}
 		}(i, idJSON)
 	}
 	wg.Wait()
+	close(sendErrCh)
+	for err := range sendErrCh {
+		t.Fatalf("pipelined request write failed: %v", err)
+	}
 
 	seen := make(map[string]bool, totalRequests)
 	timeout := time.After(15 * time.Second)
@@ -604,10 +642,10 @@ func TestConcurrentToolRequestsNoInterleavingOrDeadlock(t *testing.T) {
 			seen[idStr] = true
 			res := parseToolResult(t, item.frame)
 			if res.IsError || len(res.Content) == 0 {
-				t.Fatalf("concurrent request %s returned tool error: %+v", idStr, res)
+				t.Fatalf("pipelined request %s returned tool error: %+v", idStr, res)
 			}
 		case <-timeout:
-			t.Fatalf("timed out waiting for concurrent responses (received %d/%d)", len(seen), totalRequests)
+			t.Fatalf("timed out waiting for pipelined responses (received %d/%d)", len(seen), totalRequests)
 		}
 	}
 
@@ -684,9 +722,9 @@ func TestOversizedToolResponseBoundedAndValidUTF8(t *testing.T) {
 	kubeconfigPath := writeTestKubeconfig(t, srv.URL, "scale-ctx", pinnedNS)
 	p := startMCPBinary(t, "mcp", "--kubeconfig", kubeconfigPath, "--context", "scale-ctx", "-n", pinnedNS)
 
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	_, _ = p.readFrame(t)
-	p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 	checks := []struct {
 		name string
@@ -703,7 +741,7 @@ func TestOversizedToolResponseBoundedAndValidUTF8(t *testing.T) {
 	}
 
 	for _, tc := range checks {
-		p.sendRaw(t, tc.req)
+		p.mustSendRaw(t, tc.req)
 		frame, _ := p.readFrame(t)
 		res := parseToolResult(t, frame)
 		if res.IsError {
@@ -735,13 +773,13 @@ func TestOversizedToolResponseBoundedAndValidUTF8(t *testing.T) {
 func TestCloseStdinCausesCleanExit(t *testing.T) {
 	p := startMCPBinary(t, "mcp", "--demo")
 
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	frame, _ := p.readFrame(t)
 	if frame.Error != nil || string(frame.ID) != "1" {
 		t.Fatalf("initialize failed: %+v", frame)
 	}
-	p.sendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	p.sendRaw(t, `{"jsonrpc":"2.0","id":"pre-eof","method":"ping"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":"pre-eof","method":"ping"}`)
 	pingFrame, _ := p.readFrame(t)
 	if pingFrame.Error != nil || string(pingFrame.ID) != `"pre-eof"` {
 		t.Fatalf("ping failed: %+v", pingFrame)

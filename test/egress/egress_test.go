@@ -116,6 +116,16 @@ func (c canaryRegistry) assertZeroLeaks(t *testing.T, channel, output string) {
 	}
 }
 
+func assertNoControlChars(t *testing.T, channel, output string) {
+	t.Helper()
+	for i, r := range output {
+		if r == '\x1b' || (r < 32 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			t.Errorf("control character U+%04X survived in %s at byte offset %d", r, channel, i)
+			return
+		}
+	}
+}
+
 func snippetAround(haystack, needle string) string {
 	idx := strings.Index(haystack, needle)
 	if idx < 0 {
@@ -402,11 +412,13 @@ func newEgressFixtureBackend(t *testing.T, canaries canaryRegistry) *kube.Backen
 	}, "\n") + "\n"
 
 	// Current logs include an early malformed UTF-8 byte (\xfe) followed by real
-	// diagnostic text and enough padding to exceed the 16 KiB redaction buffer so
-	// UTF-8 boundary trimming cannot wipe out diagnostic lines after \xfe.
+	// diagnostic text and 80 long lines (~15.8 KiB raw, <= 100 lines) containing
+	// password=x so redaction expansion pushes the payload strictly above 16 KiB
+	// and exercises TruncateUTF8String's >maxBytes branch without line-count capping.
+	paddingLine := "2026-12-17T12:00:12Z INFO padding-line password=x " + strings.Repeat("p", 145) + "\n"
 	currentLogs := "2026-12-17T12:00:10Z INFO corrupt-prefix \xfe password=" + canaries.malformedUTF8Token + "\n" +
 		"2026-12-17T12:00:11Z \x1b]0;title-a\x1b\\FATAL: OOMKilled\x1b]0;title-b\x07\n" +
-		strings.Repeat("2026-12-17T12:00:12Z INFO padding-line password=x keep-order-ok\n", 260)
+		strings.Repeat(paddingLine, 80)
 
 	mux := http.NewServeMux()
 	writeJSON := func(w http.ResponseWriter, obj any) {
@@ -537,7 +549,14 @@ func extractToolEnvelope(t *testing.T, rpcResp map[string]any) (string, map[stri
 	if !ok || len(content) == 0 {
 		t.Fatalf("missing content in MCP response: %#v", res)
 	}
-	text, _ := content[0].(map[string]any)["text"].(string)
+	item, ok := content[0].(map[string]any)
+	if !ok {
+		t.Fatalf("content[0] is not an object in MCP response: %#v", res)
+	}
+	text, ok := item["text"].(string)
+	if !ok {
+		t.Fatalf("content[0].text is not a string in MCP response: %#v", item)
+	}
 	var env map[string]any
 	if err := json.Unmarshal([]byte(text), &env); err != nil {
 		t.Fatalf("MCP tool text is not valid JSON: %v\ntext=%s", err, text)
@@ -608,15 +627,20 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 				t.Fatalf("%s default Markdown is not valid UTF-8", tc.label)
 			}
 			canaries.assertZeroLeaks(t, tc.label+" default Markdown", mdDefault)
+			assertNoControlChars(t, tc.label+" default Markdown", mdDefault)
 
 			mdVerbose := bundle.RenderMarkdown(b, true)
 			if !utf8.ValidString(mdVerbose) {
 				t.Fatalf("%s verbose Markdown is not valid UTF-8", tc.label)
 			}
 			canaries.assertZeroLeaks(t, tc.label+" verbose Markdown", mdVerbose)
+			assertNoControlChars(t, tc.label+" verbose Markdown", mdVerbose)
 
 			if tc.expectDiagnostic {
-				const wantDiag = "FATAL: OOMKilled"
+				const (
+					wantDiag             = "FATAL: OOMKilled"
+					wantByteTruncateNote = "Redacted log text exceeded 16 KB; extra content was discarded"
+				)
 				if !strings.Contains(jsonStr, wantDiag) {
 					t.Errorf("sandwiched diagnostic %q lost in bundle JSON", wantDiag)
 				}
@@ -628,7 +652,7 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 				}
 				// Verify BOTH previous and current log observations preserved the diagnostic
 				// (current logs specifically mix early \xfe with >16 KiB expansion).
-				var sawPrevDiag, sawCurrDiag bool
+				var sawPrevDiag, sawCurrDiag, sawCurrByteTruncNote bool
 				for _, obs := range b.Investigation.Observations {
 					if obs.Source != "kubernetes/pods/log" {
 						continue
@@ -639,8 +663,15 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 					if strings.Contains(obs.Title, "Previous") && strings.Contains(obs.Payload, wantDiag) {
 						sawPrevDiag = true
 					}
-					if strings.Contains(obs.Title, "Current") && strings.Contains(obs.Payload, wantDiag) {
-						sawCurrDiag = true
+					if strings.Contains(obs.Title, "Current") {
+						if strings.Contains(obs.Payload, wantDiag) {
+							sawCurrDiag = true
+						}
+						for _, note := range obs.Notes {
+							if note == wantByteTruncateNote {
+								sawCurrByteTruncNote = true
+							}
+						}
 					}
 				}
 				if !sawPrevDiag {
@@ -648,6 +679,9 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 				}
 				if !sawCurrDiag {
 					t.Errorf("current logs lost diagnostic %q after malformed UTF-8 byte", wantDiag)
+				}
+				if !sawCurrByteTruncNote {
+					t.Errorf("current logs did not exercise 16 KB byte-truncation branch (missing note %q)", wantByteTruncateNote)
 				}
 			}
 		})
@@ -658,6 +692,7 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 		raw := "failed fetch https://artifacts.s3.amazonaws.com/bundle?a=1&X-Amz-Signature=" + canaries.signedURLSig + " \x1b[31mFATAL: OOMKilled\x1b[0m"
 		got := bundle.Prose(raw, 2000)
 		canaries.assertZeroLeaks(t, "bundle.Prose", got)
+		assertNoControlChars(t, "bundle.Prose", got)
 		if !strings.Contains(got, "FATAL: OOMKilled") {
 			t.Errorf("bundle.Prose erased diagnostic: %q", got)
 		}
@@ -695,7 +730,7 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 		canaries.assertZeroLeaks(t, "redact.Value large (>100) control-split map", string(largeRaw))
 	})
 
-	// 4. Full MCP kubix_collect_bundle + kubix_read_citation pipeline.
+	// 4. Full MCP egress pipeline across all 5 read-only tools.
 	t.Run("mcp-collect-and-read-citations", func(t *testing.T) {
 		srv := mcp.NewServer(backend, "0.3.0-egress", false, 30*time.Second)
 
@@ -706,9 +741,18 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"pod","name":"checkout-7d9b6-canary","format":"md","verbose":true}}}`,
 			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"deployment","name":"checkout","format":"json"}}}`,
 			`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"job","name":"migrate-canary","format":"json"}}}`,
+			`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"pods"}}}`,
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"deployments"}}}`,
+			`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"jobs"}}}`,
+			`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"events"}}}`,
+			`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"kubix_get_resource","arguments":{"kind":"pods","name":"checkout-7d9b6-canary"}}}`,
+			`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"kubix_get_resource","arguments":{"kind":"deployments","name":"checkout"}}}`,
+			`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"kubix_get_resource","arguments":{"kind":"jobs","name":"migrate-canary"}}}`,
+			`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"kubix_pod_logs","arguments":{"pod":"checkout-7d9b6-canary","container":"checkout","previous":true}}}`,
+			`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"kubix_pod_logs","arguments":{"pod":"checkout-7d9b6-canary","container":"checkout","previous":false}}}`,
 		)
-		if len(resps) != 5 {
-			t.Fatalf("expected 5 MCP responses, got %d", len(resps))
+		if len(resps) != 14 {
+			t.Fatalf("expected 14 MCP responses, got %d", len(resps))
 		}
 
 		// Inspect Pod JSON bundle response and read every citation from it via kubix_read_citation.
@@ -718,8 +762,11 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 			t.Errorf("MCP pod JSON bundle lost diagnostic line")
 		}
 
-		podMDText, _ := extractToolEnvelope(t, resps[2])
+		podMDText, podMDEnv := extractToolEnvelope(t, resps[2])
 		canaries.assertZeroLeaks(t, "MCP kubix_collect_bundle(pod,md,verbose)", podMDText)
+		if mdStr, _ := podMDEnv["markdown"].(string); mdStr != "" {
+			assertNoControlChars(t, "MCP kubix_collect_bundle(pod,md,verbose) markdown", mdStr)
+		}
 		if !strings.Contains(podMDText, "FATAL: OOMKilled") {
 			t.Errorf("MCP pod verbose Markdown bundle lost diagnostic line")
 		}
@@ -729,6 +776,29 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 
 		jobText, _ := extractToolEnvelope(t, resps[4])
 		canaries.assertZeroLeaks(t, "MCP kubix_collect_bundle(job,json)", jobText)
+
+		mcpSurfaceChecks := []struct {
+			idx      int
+			label    string
+			wantDiag bool
+		}{
+			{5, "MCP kubix_list_resources(pods)", false},
+			{6, "MCP kubix_list_resources(deployments)", false},
+			{7, "MCP kubix_list_resources(jobs)", false},
+			{8, "MCP kubix_list_resources(events)", false},
+			{9, "MCP kubix_get_resource(pod)", false},
+			{10, "MCP kubix_get_resource(deployment)", false},
+			{11, "MCP kubix_get_resource(job)", false},
+			{12, "MCP kubix_pod_logs(previous)", true},
+			{13, "MCP kubix_pod_logs(current)", true},
+		}
+		for _, tc := range mcpSurfaceChecks {
+			text, _ := extractToolEnvelope(t, resps[tc.idx])
+			canaries.assertZeroLeaks(t, tc.label, text)
+			if tc.wantDiag && !strings.Contains(text, "FATAL: OOMKilled") {
+				t.Errorf("%s lost diagnostic line %q", tc.label, "FATAL: OOMKilled")
+			}
+		}
 
 		invID, _ := podJSONEnv["investigation_id"].(string)
 		if invID == "" {
@@ -767,13 +837,12 @@ func TestEndToEndLeakCanaryEgress(t *testing.T) {
 			t.Fatalf("expected %d citation responses, got %d", len(citReqs), len(citResps))
 		}
 		sawDiagCitation := false
-		for i, cr := range citResps {
+		for _, cr := range citResps {
 			text, _ := extractToolEnvelope(t, cr)
 			canaries.assertZeroLeaks(t, "MCP kubix_read_citation", text)
 			if strings.Contains(text, "FATAL: OOMKilled") {
 				sawDiagCitation = true
 			}
-			_ = i
 		}
 		if !sawDiagCitation {
 			t.Errorf("none of the MCP kubix_read_citation excerpts contained %q", "FATAL: OOMKilled")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -709,13 +710,8 @@ func firstDiffLine(want, got string) string {
 	limit := min(len(wantLines), len(gotLines))
 	for i := 0; i < limit; i++ {
 		if wantLines[i] != gotLines[i] {
-			return "first difference at line " + itoa(i+1) + ":\n  want: " + wantLines[i] + "\n  got:  " + gotLines[i]
+			return "first difference at line " + strconv.Itoa(i+1) + ":\n  want: " + wantLines[i] + "\n  got:  " + gotLines[i]
 		}
 	}
-	return "line count mismatch: want " + itoa(len(wantLines)) + ", got " + itoa(len(gotLines))
-}
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
+	return "line count mismatch: want " + strconv.Itoa(len(wantLines)) + ", got " + strconv.Itoa(len(gotLines))
 }

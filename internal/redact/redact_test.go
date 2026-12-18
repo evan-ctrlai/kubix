@@ -374,6 +374,51 @@ func TestRedactionAdversarialBypasses(t *testing.T) {
 	}
 }
 
+func TestKeyValueEscapedQuotesAndTrailingBackslash(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		secret   string
+		preserve string
+	}{
+		{
+			name:     "quoted-escaped-inner-quote",
+			input:    `password="in\"secret-val" diag="OOMKilled"`,
+			secret:   "secret-val",
+			preserve: `diag="OOMKilled"`,
+		},
+		{
+			name:     "quoted-trailing-literal-backslash",
+			input:    `{"password":"end\\","diag":"OOMKilled"}`,
+			secret:   "end",
+			preserve: `"diag":"OOMKilled"`,
+		},
+		{
+			name:     "nested-json-escaped-inner-quote",
+			input:    `{"msg":"{\"password\":\"in\\\"nested-secret\",\"diag\":\"OOMKilled\"}"}`,
+			secret:   "nested-secret",
+			preserve: `\"diag\":\"OOMKilled\"`,
+		},
+		{
+			name:     "nested-json-trailing-literal-backslash",
+			input:    `{"msg":"{\"password\":\"end\\\\\",\"diag\":\"OOMKilled\"}"}`,
+			secret:   "end",
+			preserve: `\"diag\":\"OOMKilled\"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Text(tc.input, 500)
+			if strings.Contains(got, tc.secret) {
+				t.Errorf("secret %q leaked: %s", tc.secret, got)
+			}
+			if !strings.Contains(got, tc.preserve) {
+				t.Errorf("adjacent diagnostic %q was erased or corrupted: %s", tc.preserve, got)
+			}
+		})
+	}
+}
+
 func FuzzRedactTextWithStats(f *testing.F) {
 	f.Add("", 16000)
 	f.Add("abc\xc2", 100)
