@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRedactsCredentialsPreservingDiagnostics(t *testing.T) {
@@ -301,4 +302,109 @@ func BenchmarkRedactValueMap(b *testing.B) {
 	for b.Loop() {
 		_ = Value(payload, 16000)
 	}
+}
+
+func TestRedactionAdversarialBypasses(t *testing.T) {
+	// ANSI/NUL split inside map key must still trigger sensitive-key redaction,
+	// and a colliding non-sensitive key must never overwrite a redacted entry.
+	v := Value(map[string]any{
+		"pass\x1b[31mword": "raw-map-secret",
+		"tok\x00en":        "raw-tok-secret",
+		"password":         "raw-pw",
+	}, 1000)
+	encoded, _ := json.Marshal(v)
+	for _, s := range []string{"raw-map-secret", "raw-tok-secret", "raw-pw"} {
+		if strings.Contains(string(encoded), s) {
+			t.Fatalf("split-key bypass leaked %q: %s", s, string(encoded))
+		}
+	}
+
+	// Non-CSI ESC sequences glued onto secrets must be stripped before boundary checks.
+	aws := "AKIA" + "IOSFODNN7EXAMPLE"
+	gh := "ghp_" + "1234567890abcdefghijklmnop"
+	if got := Text("\x1bc"+aws, 200); strings.Contains(got, aws) {
+		t.Fatalf("RIS ESC glued before AWS key leaked secret: %q", got)
+	}
+	if got := Text("\x1b(B"+gh, 200); strings.Contains(got, gh) {
+		t.Fatalf("charset ESC glued before GitHub token leaked secret: %q", got)
+	}
+
+	// ST-terminated OSC sequences must not swallow diagnostics between them.
+	if got := Text("\x1b]0;a\x1b\\FATAL: OOMKilled\x1b]0;b\x1b\\", 200); !strings.Contains(got, "OOMKilled") {
+		t.Fatalf("greedy OSC stripped diagnostic between ST sequences: %q", got)
+	}
+
+	// JSON-escaped key/value pairs, escaped quotes inside values, and private_key=.
+	jsonEsc := `{"msg":"{\"password\":\"json-esc-secret\",\"token\":\"json-tok-999\"}"}`
+	if got := Text(jsonEsc, 500); strings.Contains(got, "json-esc-secret") || strings.Contains(got, "json-tok-999") {
+		t.Fatalf("JSON-escaped secret leaked: %q", got)
+	}
+	if got := Text(`password="abc\"tail-secret"`, 200); strings.Contains(got, "tail-secret") {
+		t.Fatalf("escaped quote truncated password redaction: %q", got)
+	}
+	if got := Text("private_key=rawprivkey123", 200); strings.Contains(got, "rawprivkey123") {
+		t.Fatalf("private_key= secret leaked: %q", got)
+	}
+
+	// Unicode simple case folding parity with Go RE2 (?i) for U+017F (ſ) and U+212A (K).
+	if got := Text("Ba\u017fic dXNlcjpwYXNz to\u212aen=uni-secret", 200); strings.Contains(got, "dXNlcjpwYXNz") || strings.Contains(got, "uni-secret") {
+		t.Fatalf("Unicode fold bypass leaked secret: %q", got)
+	}
+	if got := Text("\u017fig=uni-sig-secret", 200); strings.Contains(got, "uni-sig-secret") {
+		t.Fatalf("Unicode fold signed URL prefix leaked secret: %q", got)
+	}
+	if m, ok := Value(map[string]any{"to\u212aen": "uni-map-secret"}, 200).(map[string]any); !ok || m["to\u212aen"] != Redacted {
+		t.Fatalf("Unicode fold map key leaked secret: %#v", m)
+	}
+
+	// Stats must not double-count overlapping rules or already-redacted placeholders.
+	cookieOut, cookieStats := TextWithStats("Cookie: sid=abc123", 200)
+	if cookieStats.SecretsRedacted != 1 {
+		t.Fatalf("Cookie header double-counted: %q %+v", cookieOut, cookieStats)
+	}
+	if _, pass2 := TextWithStats(cookieOut, 200); pass2.SecretsRedacted != 0 {
+		t.Fatalf("already-redacted Cookie incremented stats: %+v", pass2)
+	}
+	tokOut, tokStats := TextWithStats("https://example.com/p?access_token=abc123", 200)
+	if tokStats.SecretsRedacted != 1 {
+		t.Fatalf("access_token query param double-counted: %q %+v", tokOut, tokStats)
+	}
+	if _, pass2 := TextWithStats(tokOut, 200); pass2.SecretsRedacted != 0 {
+		t.Fatalf("already-redacted access_token incremented stats: %+v", pass2)
+	}
+}
+
+func FuzzRedactTextWithStats(f *testing.F) {
+	f.Add("", 16000)
+	f.Add("abc\xc2", 100)
+	f.Add("\x1b[31msig=deadbeef1234\x1b[0m", 100)
+	f.Add("\x1bcAKIAIOSFODNN7EXAMPLE", 100)
+	f.Add("\x1b]0;a\x1b\\keep\x1b]0;b\x1b\\", 100)
+	f.Add(`{"msg":"{\"password\":\"abc\\\"def\",\"token\":\"tok\"}"}`, 128)
+	f.Add(`password="a\"b" Cookie: s=1&X-Amz-Signature=deadbeef`, 64)
+	f.Add("Authorization: Bearer tok123\u0085\u009f", 20)
+	f.Add("https://user:pass@db:5432/app?sig=abc&access_token=xyz", 0)
+	f.Add("Ba\u017fic dXNlcjpwYXNz to\u212aen=secret", 100)
+
+	f.Fuzz(func(t *testing.T, s string, maxChars int) {
+		if maxChars < -1 {
+			maxChars = -1
+		} else if maxChars > 4096 {
+			maxChars = maxChars % 4097
+		}
+		out1, _ := TextWithStats(s, maxChars)
+		out2, _ := TextWithStats(out1, maxChars)
+		if out2 != out1 {
+			t.Fatalf("non-idempotent TextWithStats(%q, %d): pass1=%q pass2=%q", s, maxChars, out1, out2)
+		}
+		if hasControlChar(out1) {
+			t.Fatalf("control char survived in %q (from %q)", out1, s)
+		}
+		if strings.IndexByte(out1, '\x1b') >= 0 {
+			t.Fatalf("ESC survived in %q (from %q)", out1, s)
+		}
+		if utf8.ValidString(s) && !utf8.ValidString(out1) {
+			t.Fatalf("valid UTF-8 input %q produced invalid UTF-8 %q", s, out1)
+		}
+	})
 }

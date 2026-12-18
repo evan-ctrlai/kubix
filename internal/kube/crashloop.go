@@ -6,7 +6,6 @@ import (
 	"io"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -444,10 +443,7 @@ func boundedLogPayloadWithStats(raw string, observation *core.Observation) (stri
 		stats.Truncations++
 	}
 	if len(payload) > logBytes {
-		payload = payload[:logBytes]
-		for !utf8.ValidString(payload) {
-			payload = payload[:len(payload)-1]
-		}
+		payload, _ = redact.TruncateUTF8String(payload, logBytes, "")
 		observation.Notes = append(observation.Notes, "Redacted log text exceeded 16 KB; extra content was discarded")
 		stats.Truncations++
 	}

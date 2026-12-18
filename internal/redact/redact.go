@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const Redacted = "[REDACTED]"
@@ -36,7 +37,7 @@ var (
 	sensitiveKey   = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|private[-_]?key|set[-_]?cookie|cookie)`)
 	privateKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	auth           = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
-	keyValue       = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|client[-_]?secret|set[-_]?cookie|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\[REDACTED\]|[^\s,;&}\]]+)`)
+	keyValue       = regexp.MustCompile(`(?i)((?:\\?["'])?(?:password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|set[-_]?cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\|\\[^"]|[^"\\])*\\"|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\[REDACTED\]|[^\s,;&}\]]+)`)
 	urlCredentials = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@`)
 	jwt            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
 	awsAccessKey   = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
@@ -46,7 +47,7 @@ var (
 	googleAPIKey   = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	cookieHeader   = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)([^\r\n]+)`)
 	signedURLParam = regexp.MustCompile(`(?i)((?:^|[?&;])(?:x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|sig|signature|access_token|id_token)=)([^&\s;"']+)`)
-	ansi           = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07]*(?:\x07|\x1b\\\\))")
+	ansi           = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[ -/]+[0-~]|[78=>cDEMNOZ\\\\])")
 )
 
 func Text(value string, maxChars int) string {
@@ -67,6 +68,7 @@ const (
 	flagUpperJ
 	flagLowerX
 	flagQuerySep
+	flagUnicodeFold
 )
 
 var textFlagTable = buildTextFlagTable()
@@ -101,8 +103,13 @@ func scanTextFlags(s string) uint16 {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
 		flags |= textFlagTable[b]
-		if b == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
-			flags |= flagCtrl
+		if b >= 0x80 {
+			if b == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+				flags |= flagCtrl
+			} else if (b == 0xc5 && i+1 < len(s) && s[i+1] == 0xbf) ||
+				(b == 0xe2 && i+2 < len(s) && s[i+1] == 0x84 && s[i+2] == 0xaa) {
+				flags |= flagUnicodeFold
+			}
 		}
 	}
 	return flags
@@ -117,11 +124,14 @@ func TextWithStats(value string, maxChars int) (string, Stats) {
 	if flags&flagDash != 0 && strings.Contains(value, "PRIVATE KEY-----") {
 		value = replaceSecretLiteral(privateKey, value, Redacted, &stats)
 	}
-	if flags&flagB != 0 && (containsFoldASCII(value, "bearer") || containsFoldASCII(value, "basic")) {
+	if flags&flagB != 0 && (flags&flagUnicodeFold != 0 || containsFoldASCII(value, "bearer") || containsFoldASCII(value, "basic")) {
 		value = replaceSecretKeepGroup1(auth, value, " "+Redacted, &stats)
 	}
 	if flags&(flagColon|flagEq) != 0 {
-		hasKW, hasCookie := scanSensitiveKeywords(value)
+		hasKW, hasCookie := true, true
+		if flags&flagUnicodeFold == 0 {
+			hasKW, hasCookie = scanSensitiveKeywords(value)
+		}
 		if flags&flagColon != 0 && hasCookie {
 			value = replaceSecretKeepGroup1(cookieHeader, value, Redacted, &stats)
 		}
@@ -132,7 +142,7 @@ func TextWithStats(value string, maxChars int) (string, Stats) {
 	if flags&(flagAt|flagColon) == (flagAt|flagColon) && strings.Contains(value, "://") {
 		value = replaceSecretKeepGroup1(urlCredentials, value, Redacted+"@", &stats)
 	}
-	if flags&flagEq != 0 && (flags&flagQuerySep != 0 || hasSignedURLPrefix(value)) {
+	if flags&flagEq != 0 && (flags&(flagQuerySep|flagUnicodeFold) != 0 || hasSignedURLPrefix(value)) {
 		value = replaceSecretKeepGroup1(signedURLParam, value, Redacted, &stats)
 	}
 	if flags&flagUpperJ != 0 && strings.Contains(value, "eyJ") {
@@ -187,11 +197,24 @@ func replaceSecretKeepGroup1(re *regexp.Regexp, value, suffix string, stats *Sta
 	if len(matches) == 0 {
 		return value
 	}
-	stats.SecretsRedacted += len(matches)
+	changed := 0
+	for _, m := range matches {
+		if m[2] >= 0 && m[3] >= m[2] && value[m[3]:m[1]] == suffix {
+			continue
+		}
+		changed++
+	}
+	if changed == 0 {
+		return value
+	}
+	stats.SecretsRedacted += changed
 	var b strings.Builder
-	b.Grow(len(value) + len(matches)*len(suffix))
+	b.Grow(len(value) + changed*len(suffix))
 	prev := 0
 	for _, m := range matches {
+		if m[2] >= 0 && m[3] >= m[2] && value[m[3]:m[1]] == suffix {
+			continue
+		}
 		b.WriteString(value[prev:m[0]])
 		if m[2] >= 0 && m[3] >= m[2] {
 			b.WriteString(value[m[2]:m[3]])
@@ -398,6 +421,96 @@ func boundWithFlag(value string, maxChars int) (string, bool) {
 	return value, false
 }
 
+// TruncateUTF8Bytes bounds data to at most maxBytes of valid UTF-8, reserving
+// space for suffix when truncation occurs and trimming at most one incomplete
+// trailing UTF-8 sequence (<= 3 bytes) without rescanning the entire prefix.
+// Malformed UTF-8 bytes are normalized to U+FFFD in a single linear pass so
+// leading invalid bytes never wipe subsequent valid text.
+func TruncateUTF8Bytes(data []byte, maxBytes int, suffix string) (string, bool) {
+	if maxBytes <= 0 {
+		return "", len(data) > 0
+	}
+	if len(data) <= maxBytes {
+		if utf8.Valid(data) {
+			return string(data), false
+		}
+		sanitized, truncated := fitUTF8Bytes(data, maxBytes)
+		if !truncated {
+			return sanitized, false
+		}
+	}
+	budget := maxBytes - len(suffix)
+	if budget <= 0 {
+		out, _ := fitUTF8Bytes([]byte(suffix), maxBytes)
+		return out, true
+	}
+	cut := trimIncompleteTrailingUTF8(data[:min(len(data), budget)])
+	if utf8.Valid(cut) {
+		return string(cut) + suffix, true
+	}
+	prefix, _ := fitUTF8Bytes(data, budget)
+	return prefix + suffix, true
+}
+
+// TruncateUTF8String bounds s to at most maxBytes of valid UTF-8 using the
+// same trailing-rune and malformed-UTF-8 guarantees as TruncateUTF8Bytes.
+func TruncateUTF8String(s string, maxBytes int, suffix string) (string, bool) {
+	if maxBytes <= 0 {
+		return "", len(s) > 0
+	}
+	if len(s) <= maxBytes && utf8.ValidString(s) {
+		return s, false
+	}
+	return TruncateUTF8Bytes([]byte(s), maxBytes, suffix)
+}
+
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	n := len(b)
+	if n == 0 || b[n-1] < utf8.RuneSelf {
+		return b
+	}
+	start := max(0, n-utf8.UTFMax+1)
+	for i := n - 1; i >= start; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			return b
+		}
+	}
+	return b
+}
+
+func fitUTF8Bytes(data []byte, maxBytes int) (string, bool) {
+	var b strings.Builder
+	b.Grow(min(len(data), maxBytes))
+	for i := 0; i < len(data); {
+		if data[i] < utf8.RuneSelf {
+			if b.Len()+1 > maxBytes {
+				return b.String(), true
+			}
+			b.WriteByte(data[i])
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(data[i:])
+		runeBytes := size
+		if r == utf8.RuneError && size == 1 {
+			runeBytes = utf8.RuneLen(utf8.RuneError)
+		}
+		if b.Len()+runeBytes > maxBytes {
+			return b.String(), true
+		}
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+		} else {
+			b.Write(data[i : i+size])
+		}
+		i += size
+	}
+	return b.String(), false
+}
+
 func Value(value any, maxChars int) any {
 	out, _ := ValueWithStats(value, maxChars)
 	return out
@@ -465,7 +578,7 @@ func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 			for k, item := range v {
 				rk, ks := TextWithStats(k, 200)
 				stats.Add(ks)
-				if isSensitiveKey(k) {
+				if isSensitiveKey(k) || isSensitiveKey(rk) {
 					stats.SensitiveKeysRedacted++
 					result[rk] = Redacted
 					continue
@@ -474,7 +587,9 @@ func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 				if !ok {
 					return nil, false
 				}
-				result[rk] = child
+				if existing, exists := result[rk]; !exists || existing != Redacted {
+					result[rk] = child
+				}
 			}
 			return result, true
 		}
@@ -489,7 +604,7 @@ func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 		for _, k := range keys {
 			rk, ks := TextWithStats(k, 200)
 			stats.Add(ks)
-			if isSensitiveKey(k) {
+			if isSensitiveKey(k) || isSensitiveKey(rk) {
 				stats.SensitiveKeysRedacted++
 				result[rk] = Redacted
 				continue
@@ -498,7 +613,9 @@ func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 			if !ok {
 				return nil, false
 			}
-			result[rk] = child
+			if existing, exists := result[rk]; !exists || existing != Redacted {
+				result[rk] = child
+			}
 		}
 		return result, true
 	case []any:
@@ -524,8 +641,21 @@ func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 	}
 }
 
+func hasUnicodeFoldRune(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0xc5 && i+1 < len(s) && s[i+1] == 0xbf {
+			return true
+		}
+		if b == 0xe2 && i+2 < len(s) && s[i+1] == 0x84 && s[i+2] == 0xaa {
+			return true
+		}
+	}
+	return false
+}
+
 func isSensitiveKey(k string) bool {
-	return hasSensitiveKeyword(k) && sensitiveKey.MatchString(k)
+	return (hasSensitiveKeyword(k) || hasUnicodeFoldRune(k)) && sensitiveKey.MatchString(k)
 }
 
 func walk(value any, maxChars, depth int, stats *Stats) any {
@@ -540,11 +670,14 @@ func walk(value any, maxChars, depth int, stats *Stats) any {
 			for k, item := range v {
 				rk, ks := TextWithStats(k, 200)
 				stats.Add(ks)
-				if isSensitiveKey(k) {
+				if isSensitiveKey(k) || isSensitiveKey(rk) {
 					stats.SensitiveKeysRedacted++
 					result[rk] = Redacted
 				} else {
-					result[rk] = walk(item, maxChars, depth+1, stats)
+					child := walk(item, maxChars, depth+1, stats)
+					if existing, exists := result[rk]; !exists || existing != Redacted {
+						result[rk] = child
+					}
 				}
 			}
 			return result
@@ -560,11 +693,14 @@ func walk(value any, maxChars, depth int, stats *Stats) any {
 		for _, k := range keys {
 			rk, ks := TextWithStats(k, 200)
 			stats.Add(ks)
-			if isSensitiveKey(k) {
+			if isSensitiveKey(k) || isSensitiveKey(rk) {
 				stats.SensitiveKeysRedacted++
 				result[rk] = Redacted
 			} else {
-				result[rk] = walk(v[k], maxChars, depth+1, stats)
+				child := walk(v[k], maxChars, depth+1, stats)
+				if existing, exists := result[rk]; !exists || existing != Redacted {
+					result[rk] = child
+				}
 			}
 		}
 		return result

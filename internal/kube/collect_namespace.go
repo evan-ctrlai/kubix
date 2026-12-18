@@ -229,26 +229,6 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	return c.caseData
 }
 
-func deploymentStatus(deployment *appsv1.Deployment) string {
-	desired := int32(1)
-	if deployment.Spec.Replicas != nil {
-		desired = *deployment.Spec.Replicas
-	}
-	if desired == 0 {
-		return "ScaledToZero"
-	}
-	status := "Progressing"
-	if deployment.Status.AvailableReplicas >= desired && deployment.Status.ObservedGeneration >= deployment.Generation {
-		status = "Available"
-	}
-	for _, item := range deployment.Status.Conditions[:min(len(deployment.Status.Conditions), 20)] {
-		if item.Type == appsv1.DeploymentProgressing && item.Status == corev1.ConditionFalse {
-			status = "Degraded"
-		}
-	}
-	return status
-}
-
 func containerStatusSeverity(statuses []corev1.ContainerStatus) int {
 	best := 0
 	for i := range statuses {

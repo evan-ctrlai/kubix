@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/demo"
 )
 
@@ -184,4 +186,103 @@ func BenchmarkMCPCollectBundleAndReadCitation(b *testing.B) {
 		}
 		_ = srv.handleRequest(context.Background(), readReq)
 	}
+}
+
+func TestMCPNodeOutOfScopeNamespaceRejectedWhenPinned(t *testing.T) {
+	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second) // pinned to "demo"
+	resps := sendRPC(t, srv,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"nodes","namespace":"kube-system"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubix_get_resource","arguments":{"kind":"nodes","name":"demo-worker-1","namespace":"kube-system"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"node","name":"demo-worker-1","namespace":"kube-system"}}}`,
+	)
+	for i, resp := range resps {
+		res := resp.Result.(map[string]any)
+		if res["isError"] != true {
+			t.Fatalf("request %d with out-of-scope namespace on nodes should return isError=true, got %+v", i, res)
+		}
+	}
+}
+
+func TestTruncateMCPResponseStaysWithinBudgetAndHandlesMalformedUTF8(t *testing.T) {
+	valid := []byte(strings.Repeat("·", maxResponseBytes))
+	got := truncateMCPResponse(valid, maxResponseBytes)
+	if len(got) > maxResponseBytes || !utf8.ValidString(got) || !strings.Contains(got, "TRUNCATED") {
+		t.Fatalf("valid input overshot budget or broke UTF-8: len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+	malformed := append([]byte{0xff}, bytes.Repeat([]byte("a"), maxResponseBytes+128)...)
+	gotBad := truncateMCPResponse(malformed, maxResponseBytes)
+	if len(gotBad) > maxResponseBytes || !utf8.ValidString(gotBad) || len(gotBad) < maxResponseBytes-128 {
+		t.Fatalf("malformed input wiped or invalid: len=%d valid=%v", len(gotBad), utf8.ValidString(gotBad))
+	}
+}
+
+func TestReadCitationEnforces16KiBByteCap(t *testing.T) {
+	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second)
+	inv := core.NewKindInvestigation("pod", "demo-cluster", "demo", core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "big", UID: "u1"})
+	// Large JSON object (> 16 KiB) with short string values so redact.Value leaf cap does not shrink it.
+	items := make([]string, 80)
+	for i := range items {
+		items[i] = strings.Repeat("x", 300)
+	}
+	jsonPayload, _ := json.Marshal(map[string]any{"details": map[string]any{"items": items}})
+	inv.AddObservation(core.Observation{
+		Title: "Big JSON", Source: "kubernetes/pods", Ref: inv.Target, State: "captured", Format: "json", Payload: string(jsonPayload),
+	})
+	ptrCit, err := inv.AddCitation(core.EvidenceCitation{ObservationID: "O1", Label: "items", JSONPointer: "/details/items"})
+	if err != nil {
+		t.Fatalf("AddCitation pointer failed: %v", err)
+	}
+	// Multi-byte log line: 10000 3-byte runes = 30000 bytes (> 16 KiB) despite <= 16000 runes.
+	inv.AddObservation(core.Observation{
+		Title: "Big Log", Source: "kubernetes/pods/log", Ref: inv.Target, State: "sampled", Format: "log", Payload: strings.Repeat("界", 10000),
+	})
+	lineCit, err := inv.AddCitation(core.EvidenceCitation{ObservationID: "O2", Label: "line 1", LineStart: 1, LineEnd: 1})
+	if err != nil {
+		t.Fatalf("AddCitation line failed: %v", err)
+	}
+	srv.storeInvestigationOwned(inv)
+
+	for _, cid := range []string{ptrCit.ID, lineCit.ID} {
+		args, _ := json.Marshal(map[string]string{"investigation_id": inv.ID, "citation_id": cid})
+		res := srv.toolReadCitation(args)
+		if res["isError"] != false {
+			t.Fatalf("toolReadCitation(%s) failed: %+v", cid, res)
+		}
+		text := res["content"].([]map[string]any)[0]["text"].(string)
+		var env map[string]any
+		if err := json.Unmarshal([]byte(text), &env); err != nil {
+			t.Fatalf("toolReadCitation(%s) returned invalid JSON: %v", cid, err)
+		}
+		excerpt, ok := env["excerpt"].(string)
+		if !ok || len(excerpt) > maxCitationExcerptBytes || !utf8.ValidString(excerpt) {
+			t.Fatalf("citation %s excerpt violated 16 KiB UTF-8 cap: type=%T len=%d", cid, env["excerpt"], len(excerpt))
+		}
+	}
+}
+
+func FuzzTruncateMCPResponse(f *testing.F) {
+	f.Add([]byte("hello"), 64)
+	f.Add([]byte(strings.Repeat("·", 128)), 64)
+	f.Add([]byte(strings.Repeat("🚀", 64)), 65)
+	f.Add(append([]byte{0xff}, bytes.Repeat([]byte("a"), 256)...), 128)
+	f.Add([]byte{0xc2}, 1)
+	f.Add(append(bytes.Repeat([]byte("a"), 60), 0xe2, 0x82), 62)
+
+	f.Fuzz(func(t *testing.T, data []byte, maxBytes int) {
+		if maxBytes < 64 {
+			maxBytes = 64
+		} else if maxBytes > maxResponseBytes {
+			maxBytes = 64 + (maxBytes % (maxResponseBytes - 63))
+		}
+		out := truncateMCPResponse(data, maxBytes)
+		if !utf8.ValidString(out) {
+			t.Fatalf("invalid UTF-8 output for len=%d maxBytes=%d", len(data), maxBytes)
+		}
+		if len(out) > maxBytes {
+			t.Fatalf("output len %d exceeded maxBytes %d (input len=%d)", len(out), maxBytes, len(data))
+		}
+		if len(data) > maxBytes && !strings.Contains(out, "TRUNCATED") {
+			t.Fatalf("missing truncation marker for len=%d maxBytes=%d", len(data), maxBytes)
+		}
+	})
 }
