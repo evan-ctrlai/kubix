@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -125,28 +124,28 @@ func formatReady(r core.Resource) string {
 		if total == 0 || !known {
 			return "—"
 		}
-		return fmt.Sprintf("%d/%d", ready, total)
+		return strconv.Itoa(ready) + "/" + strconv.Itoa(total)
 	case "deployments", "replicasets", "statefulsets", "daemonsets":
 		ready, rok := asInt(r.Details["ready_replicas"])
 		desired, dok := asInt(r.Details["desired_replicas"])
 		if !rok || !dok {
 			return "—"
 		}
-		return fmt.Sprintf("%d/%d", ready, desired)
+		return strconv.Itoa(ready) + "/" + strconv.Itoa(desired)
 	case "jobs":
 		succeeded, sok := asInt(r.Details["succeeded"])
 		completions, cok := asInt(r.Details["completions"])
 		if !sok || !cok {
 			return "—"
 		}
-		return fmt.Sprintf("%d/%d", succeeded, completions)
+		return strconv.Itoa(succeeded) + "/" + strconv.Itoa(completions)
 	case "endpointslices":
 		ready, rok := asInt(r.Details["ready_count_sampled"])
 		total, tok := asInt(r.Details["endpoint_count"])
 		if !rok || !tok {
 			return "—"
 		}
-		return fmt.Sprintf("%d/%d", ready, total)
+		return strconv.Itoa(ready) + "/" + strconv.Itoa(total)
 	default:
 		return "—"
 	}
@@ -209,15 +208,15 @@ func formatDurationAge(d time.Duration) string {
 	}
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
+		return strconv.Itoa(int(d.Seconds())) + "s"
 	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
+		return strconv.Itoa(int(d.Minutes())) + "m"
 	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
+		return strconv.Itoa(int(d.Hours())) + "h"
 	case d < 365*24*time.Hour:
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
+		return strconv.Itoa(int(d.Hours()/24)) + "d"
 	default:
-		return fmt.Sprintf("%dy", int(d.Hours()/(24*365)))
+		return strconv.Itoa(int(d.Hours()/(24*365))) + "y"
 	}
 }
 

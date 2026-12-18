@@ -121,14 +121,14 @@ func NewKindInvestigation(kind, contextName, namespace string, target ResourceRe
 
 // AddObservation captures a source and creates its full-observation citation.
 func (i *Investigation) AddObservation(observation Observation) EvidenceCitation {
-	observation.ID = fmt.Sprintf("O%d", len(i.Observations)+1)
+	observation.ID = "O" + strconv.Itoa(len(i.Observations)+1)
 	if observation.CapturedAt.IsZero() {
 		observation.CapturedAt = time.Now().UTC()
 	}
 	observation.Errors = append([]string(nil), observation.Errors...)
 	observation.Notes = append([]string(nil), observation.Notes...)
 	i.Observations = append(i.Observations, observation)
-	citation := EvidenceCitation{ID: fmt.Sprintf("E%d", len(i.Citations)+1), ObservationID: observation.ID, Label: observation.Title}
+	citation := EvidenceCitation{ID: "E" + strconv.Itoa(len(i.Citations)+1), ObservationID: observation.ID, Label: observation.Title}
 	i.Citations = append(i.Citations, citation)
 	return citation
 }
@@ -151,7 +151,7 @@ func (i *Investigation) AddCitation(citation EvidenceCitation) (EvidenceCitation
 	if observation == nil || !validCitationTarget(*observation, citation) {
 		return EvidenceCitation{}, errors.New("citation target does not exist in captured evidence")
 	}
-	citation.ID = fmt.Sprintf("E%d", len(i.Citations)+1)
+	citation.ID = "E" + strconv.Itoa(len(i.Citations)+1)
 	i.Citations = append(i.Citations, citation)
 	return citation, nil
 }
@@ -200,6 +200,25 @@ func (i *Investigation) AddJSONCitations(observationID, labelPrefix string, spec
 	if json.Unmarshal([]byte(observation.Payload), &root) != nil {
 		return nil
 	}
+	return i.AddJSONCitationsParsed(observation.ID, labelPrefix, root, specs)
+}
+
+// AddJSONCitationsParsed validates candidate JSON pointers against a caller-parsed
+// JSON root for an existing JSON observation, avoiding redundant json.Unmarshal calls.
+func (i *Investigation) AddJSONCitationsParsed(observationID, labelPrefix string, root any, specs []PointerCitationSpec) []EvidenceCitation {
+	if len(i.Citations) >= 200 || len(specs) == 0 {
+		return nil
+	}
+	var observation *Observation
+	for n := range i.Observations {
+		if i.Observations[n].ID == observationID {
+			observation = &i.Observations[n]
+			break
+		}
+	}
+	if observation == nil || observation.Format != "json" {
+		return nil
+	}
 	var added []EvidenceCitation
 	for _, spec := range specs {
 		if len(i.Citations) >= 200 {
@@ -212,7 +231,7 @@ func (i *Investigation) AddJSONCitations(observationID, labelPrefix string, spec
 			continue
 		}
 		citation := EvidenceCitation{
-			ID:            fmt.Sprintf("E%d", len(i.Citations)+1),
+			ID:            "E" + strconv.Itoa(len(i.Citations)+1),
 			ObservationID: observation.ID,
 			Label:         labelPrefix + spec.LabelSuffix,
 			JSONPointer:   spec.Pointer,

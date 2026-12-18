@@ -17,7 +17,10 @@ import (
 
 const SchemaVersion = "kubix.bundle/v1"
 
-var diagnosticLogLine = regexp.MustCompile(`(?i)(fatal|error|panic|exception|missing|oom|killed|denied|failed|exit)`)
+var (
+	diagnosticLogLine = regexp.MustCompile(`(?i)(fatal|error|panic|exception|missing|oom|killed|denied|failed|exit)`)
+	proseReplacer     = strings.NewReplacer("&", "＆", "[", "［", "]", "］")
+)
 
 // Bundle is the schema-versioned evidence artifact emitted by `kubix collect`
 // and `kubix mcp`. All text and payloads inside Investigation are pre-redacted.
@@ -32,9 +35,34 @@ type Bundle struct {
 	RedactionSummary core.RedactionStats `json:"redaction_summary"`
 	SummaryMarkdown  string              `json:"summary_markdown"`
 	Investigation    *core.Investigation `json:"investigation"`
+
+	topFindings    string
+	hasTopFindings bool
 }
 
-var focusedJSONSpecs = buildFocusedJSONSpecs()
+type obsPointerKey struct {
+	obsID   string
+	pointer string
+}
+
+type obsLineKey struct {
+	obsID string
+	start int
+	end   int
+}
+
+var (
+	focusedJSONSpecs  = buildFocusedJSONSpecs()
+	findingPtrs       = [5]string{"/findings/0", "/findings/1", "/findings/2", "/findings/3", "/findings/4"}
+	condTypePtrs      = [5]string{"/details/conditions/0/type", "/details/conditions/1/type", "/details/conditions/2/type", "/details/conditions/3/type", "/details/conditions/4/type"}
+	condStatusPtrs    = [5]string{"/details/conditions/0/status", "/details/conditions/1/status", "/details/conditions/2/status", "/details/conditions/3/status", "/details/conditions/4/status"}
+	condReasonPtrs    = [5]string{"/details/conditions/0/reason", "/details/conditions/1/reason", "/details/conditions/2/reason", "/details/conditions/3/reason", "/details/conditions/4/reason"}
+	condMsgPtrs       = [5]string{"/details/conditions/0/message", "/details/conditions/1/message", "/details/conditions/2/message", "/details/conditions/3/message", "/details/conditions/4/message"}
+	containerPrefixes = [8]string{
+		"/details/containers/0/", "/details/containers/1/", "/details/containers/2/", "/details/containers/3/",
+		"/details/containers/4/", "/details/containers/5/", "/details/containers/6/", "/details/containers/7/",
+	}
+)
 
 func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 	paths := make([]string, 0, 110)
@@ -92,43 +120,80 @@ func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 	return specs
 }
 
+func parseJSONObservations(inv *core.Investigation) map[string]any {
+	if inv == nil || len(inv.Observations) == 0 {
+		return nil
+	}
+	parsed := make(map[string]any, len(inv.Observations))
+	for _, o := range inv.Observations {
+		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") || o.Payload == "" {
+			continue
+		}
+		var root any
+		if json.Unmarshal([]byte(o.Payload), &root) == nil {
+			parsed[o.ID] = root
+		}
+	}
+	return parsed
+}
+
 // AddFocusedCitations indexes narrow JSON pointer and diagnostic log-line
 // citations on inv (idempotently skipping already-registered pointers/lines).
 func AddFocusedCitations(inv *core.Investigation) {
 	if inv == nil {
 		return
 	}
-	existing := make(map[string]bool, len(inv.Citations))
+	addFocusedCitationsParsed(inv, parseJSONObservations(inv))
+}
+
+func addFocusedCitationsParsed(inv *core.Investigation, parsed map[string]any) {
+	if inv == nil {
+		return
+	}
+	var existingPtrs map[obsPointerKey]bool
+	var existingLines map[obsLineKey]bool
 	for _, c := range inv.Citations {
 		if c.JSONPointer != "" {
-			existing[c.ObservationID+"|p|"+c.JSONPointer] = true
+			if existingPtrs == nil {
+				existingPtrs = make(map[obsPointerKey]bool, len(inv.Citations))
+			}
+			existingPtrs[obsPointerKey{c.ObservationID, c.JSONPointer}] = true
 		} else if c.LineStart > 0 {
-			existing[fmt.Sprintf("%s|l|%d:%d", c.ObservationID, c.LineStart, c.LineEnd)] = true
+			if existingLines == nil {
+				existingLines = make(map[obsLineKey]bool, 8)
+			}
+			existingLines[obsLineKey{c.ObservationID, c.LineStart, c.LineEnd}] = true
 		}
 	}
+	var filteredSpecs []core.PointerCitationSpec
 	for _, o := range inv.Observations {
 		if o.State == "unavailable" || o.State == "changed" {
 			continue
 		}
 		if o.Format == "json" {
-			// Filter out already-indexed pointers so repeated calls stay idempotent.
-			var specs []core.PointerCitationSpec
-			if len(existing) == 0 {
-				specs = focusedJSONSpecs
-			} else {
-				specs = make([]core.PointerCitationSpec, 0, len(focusedJSONSpecs))
+			root, ok := parsed[o.ID]
+			if !ok {
+				continue
+			}
+			specs := focusedJSONSpecs
+			if len(existingPtrs) > 0 {
+				filteredSpecs = filteredSpecs[:0]
 				for _, s := range focusedJSONSpecs {
-					if !existing[o.ID+"|p|"+s.Pointer] {
-						specs = append(specs, s)
+					if !existingPtrs[obsPointerKey{o.ID, s.Pointer}] {
+						filteredSpecs = append(filteredSpecs, s)
 					}
 				}
+				specs = filteredSpecs
 			}
-			for _, added := range inv.AddJSONCitations(o.ID, o.Title, specs) {
-				existing[added.ObservationID+"|p|"+added.JSONPointer] = true
+			for _, added := range inv.AddJSONCitationsParsed(o.ID, o.Title, root, specs) {
+				if existingPtrs == nil {
+					existingPtrs = make(map[obsPointerKey]bool, 32)
+				}
+				existingPtrs[obsPointerKey{added.ObservationID, added.JSONPointer}] = true
 			}
 		} else if o.Format == "log" && o.Payload != "" {
 			lines := strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
-			chosen := []int{}
+			chosen := make([]int, 0, 3)
 			for n, line := range lines {
 				if diagnosticLogLine.MatchString(line) {
 					chosen = append(chosen, n+1)
@@ -138,15 +203,18 @@ func AddFocusedCitations(inv *core.Investigation) {
 				}
 			}
 			if len(chosen) == 0 {
-				chosen = []int{1}
+				chosen = append(chosen, 1)
 			}
 			for _, line := range chosen {
-				key := fmt.Sprintf("%s|l|%d:%d", o.ID, line, line)
-				if existing[key] {
+				key := obsLineKey{o.ID, line, line}
+				if existingLines != nil && existingLines[key] {
 					continue
 				}
 				if _, err := inv.AddCitation(core.EvidenceCitation{ObservationID: o.ID, Label: fmt.Sprintf("%s · line %d", o.Title, line), LineStart: line, LineEnd: line}); err == nil {
-					existing[key] = true
+					if existingLines == nil {
+						existingLines = make(map[obsLineKey]bool, 4)
+					}
+					existingLines[key] = true
 				}
 			}
 		}
@@ -162,8 +230,10 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 	if cloned.FinishedAt.IsZero() {
 		cloned.FinishedAt = time.Now().UTC()
 	}
-	AddFocusedCitations(cloned)
-	summary := DeterministicSummary(cloned)
+	parsed := parseJSONObservations(cloned)
+	addFocusedCitationsParsed(cloned, parsed)
+	healthy := isHealthyCaptureParsed(cloned, parsed)
+	summary := deterministicSummaryParsed(cloned, parsed, healthy)
 	if demo && !strings.HasPrefix(summary, "**Synthetic demo evidence.**") {
 		summary = "**Synthetic demo evidence.**\n\n" + summary
 	}
@@ -178,6 +248,8 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 		RedactionSummary: cloned.Redactions,
 		SummaryMarkdown:  redact.Text(summary, 16000),
 		Investigation:    cloned,
+		topFindings:      topFindingsLineParsed(cloned, parsed, healthy),
+		hasTopFindings:   true,
 	}
 }
 
@@ -187,6 +259,7 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 // source excerpts and metadata are appended.
 func RenderMarkdown(b Bundle, verbose bool) string {
 	var out strings.Builder
+	out.Grow(len(b.SummaryMarkdown) + 512)
 	scope := b.Target.DisplayName()
 	if b.Target.Kind == "namespace" {
 		scope = "namespace/" + b.Target.Name
@@ -195,7 +268,12 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 	// One-line scannable handover header (target, context, UTC timestamp, redactions).
 	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`\n",
 		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.Total()))
-	if top := topFindingsLine(b.Investigation); top != "" {
+	top := b.topFindings
+	if !b.hasTopFindings {
+		parsed := parseJSONObservations(b.Investigation)
+		top = topFindingsLineParsed(b.Investigation, parsed, isHealthyCaptureParsed(b.Investigation, parsed))
+	}
+	if top != "" {
 		out.WriteString("**Top findings:** " + top + "\n")
 	}
 	if b.Investigation != nil {
@@ -230,20 +308,20 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 	return out.String()
 }
 
-func topFindingsLine(inv *core.Investigation) string {
+func topFindingsLineParsed(inv *core.Investigation, parsed map[string]any, healthy bool) string {
 	if inv == nil {
 		return ""
 	}
-	if IsHealthyCapture(inv) {
+	if healthy {
 		return "No active failure observed at capture time"
 	}
-	highlights := []string{}
+	highlights := make([]string, 0, 3)
 	for _, o := range inv.Observations {
 		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") {
 			continue
 		}
-		var root any
-		if json.Unmarshal([]byte(o.Payload), &root) != nil {
+		root, ok := parsed[o.ID]
+		if !ok {
 			continue
 		}
 		switch {
@@ -302,11 +380,18 @@ func DeterministicSummary(inv *core.Investigation) string {
 	if inv == nil {
 		return "No captured evidence."
 	}
-	type obsPointer struct{ obsID, pointer string }
-	citationIDByPointer := make(map[obsPointer]string, len(inv.Citations))
+	parsed := parseJSONObservations(inv)
+	return deterministicSummaryParsed(inv, parsed, isHealthyCaptureParsed(inv, parsed))
+}
+
+func deterministicSummaryParsed(inv *core.Investigation, parsed map[string]any, healthy bool) string {
+	if inv == nil {
+		return "No captured evidence."
+	}
+	citationIDByPointer := make(map[obsPointerKey]string, len(inv.Citations))
 	for _, c := range inv.Citations {
 		if c.JSONPointer != "" {
-			key := obsPointer{c.ObservationID, c.JSONPointer}
+			key := obsPointerKey{c.ObservationID, c.JSONPointer}
 			if _, exists := citationIDByPointer[key]; !exists {
 				citationIDByPointer[key] = c.ID
 			}
@@ -317,7 +402,7 @@ func DeterministicSummary(inv *core.Investigation) string {
 		obsByID[inv.Observations[idx].ID] = &inv.Observations[idx]
 	}
 	find := func(obsID string, root any, pointer string) (string, string) {
-		id, ok := citationIDByPointer[obsPointer{obsID, pointer}]
+		id, ok := citationIDByPointer[obsPointerKey{obsID, pointer}]
 		if !ok {
 			return "", ""
 		}
@@ -328,7 +413,7 @@ func DeterministicSummary(inv *core.Investigation) string {
 		return InlineCapture(fmt.Sprint(value)), " [" + id + "]"
 	}
 
-	facts, owners, events := []string{}, []string{}, []string{}
+	facts, owners, events := make([]string, 0, 8), make([]string, 0, 2), make([]string, 0, 2)
 	for _, o := range inv.Observations {
 		if o.State != "captured" && o.State != "sampled" {
 			continue
@@ -336,8 +421,8 @@ func DeterministicSummary(inv *core.Investigation) string {
 		if o.Format != "json" {
 			continue
 		}
-		var root any
-		if json.Unmarshal([]byte(o.Payload), &root) != nil {
+		root, ok := parsed[o.ID]
+		if !ok {
 			continue
 		}
 
@@ -353,62 +438,72 @@ func DeterministicSummary(inv *core.Investigation) string {
 				facts = append(facts, "At capture, pod `"+InlineCapture(o.Ref.Name)+"` was **"+status+"**."+cited)
 			}
 			// Surface unschedulable or pod-level failure condition if present.
-			for n := range 5 {
-				cType, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/type", n))
-				cStatus, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/status", n))
-				if fmt.Sprint(cType) == "PodScheduled" && fmt.Sprint(cStatus) == "False" {
-					reason, rc := find(o.ID, root, fmt.Sprintf("/details/conditions/%d/reason", n))
-					msg, mc := find(o.ID, root, fmt.Sprintf("/details/conditions/%d/message", n))
-					if rc != "" || mc != "" {
-						facts = append(facts, "Scheduling blocked ("+reason+"): "+msg+rc+mc)
+			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
+				for n := 0; n < min(len(conds), 5); n++ {
+					cm, _ := conds[n].(map[string]any)
+					if cm == nil {
+						continue
+					}
+					if cm["type"] == "PodScheduled" && cm["status"] == "False" {
+						reason, rc := find(o.ID, root, condReasonPtrs[n])
+						msg, mc := find(o.ID, root, condMsgPtrs[n])
+						if rc != "" || mc != "" {
+							facts = append(facts, "Scheduling blocked ("+reason+"): "+msg+rc+mc)
+						}
 					}
 				}
 			}
-			for n := range 8 {
-				prefix := fmt.Sprintf("/details/containers/%d/", n)
-				name, _ := core.ResolveJSONPointer(root, prefix+"name")
-				cKind, _ := core.ResolveJSONPointer(root, prefix+"kind")
-				restarts, rc := find(o.ID, root, prefix+"restart_count")
-				waitReason, wrc := find(o.ID, root, prefix+"state/waiting/reason")
-				waitMsg, wmc := find(o.ID, root, prefix+"state/waiting/message")
-				reason, reasonCitation := find(o.ID, root, prefix+"last_state/terminated/reason")
-				exit, exitCitation := find(o.ID, root, prefix+"last_state/terminated/exit_code")
-				memLimit, memCit := find(o.ID, root, prefix+"resources/limits/memory")
-				terminationLabel := "last termination"
-				if currentReason, currentRef := find(o.ID, root, prefix+"state/terminated/reason"); currentRef != "" {
-					reason, reasonCitation = currentReason, currentRef
-					exit, exitCitation = find(o.ID, root, prefix+"state/terminated/exit_code")
-					terminationLabel = "current termination"
-				}
-				if rc == "" && reasonCitation == "" && exitCitation == "" && wrc == "" {
-					continue
-				}
-				label := "Container"
-				if fmt.Sprint(cKind) == "init" {
-					label = "Init container"
-				}
-				text := label + " `" + InlineCapture(fmt.Sprint(name)) + "`"
-				if rc != "" {
-					text += " has " + restarts + " restarts" + rc
-				}
-				if wrc != "" && waitReason != "CrashLoopBackOff" {
-					text += "; waiting: " + waitReason + wrc
-					if wmc != "" && waitMsg != "" {
-						text += " (" + waitMsg + ")" + wmc
+			if containers := jsonSliceField(root, "details", "containers"); len(containers) > 0 {
+				for n := 0; n < min(len(containers), 8); n++ {
+					cm, _ := containers[n].(map[string]any)
+					prefix := containerPrefixes[n]
+					var name, cKind any
+					if cm != nil {
+						name = cm["name"]
+						cKind = cm["kind"]
 					}
-				}
-				if reasonCitation != "" {
-					text += "; " + terminationLabel + ": " + reason + reasonCitation
-				}
-				if exitCitation != "" {
-					text += " (exit " + exit + ")" + exitCitation
-				}
-				if (reason == "OOMKilled" || exit == "137") && memCit != "" {
-					text += "; memory limit: " + memLimit + memCit
-				}
-				facts = append(facts, text+".")
-				if len(facts) >= 4 {
-					break
+					restarts, rc := find(o.ID, root, prefix+"restart_count")
+					waitReason, wrc := find(o.ID, root, prefix+"state/waiting/reason")
+					waitMsg, wmc := find(o.ID, root, prefix+"state/waiting/message")
+					reason, reasonCitation := find(o.ID, root, prefix+"last_state/terminated/reason")
+					exit, exitCitation := find(o.ID, root, prefix+"last_state/terminated/exit_code")
+					memLimit, memCit := find(o.ID, root, prefix+"resources/limits/memory")
+					terminationLabel := "last termination"
+					if currentReason, currentRef := find(o.ID, root, prefix+"state/terminated/reason"); currentRef != "" {
+						reason, reasonCitation = currentReason, currentRef
+						exit, exitCitation = find(o.ID, root, prefix+"state/terminated/exit_code")
+						terminationLabel = "current termination"
+					}
+					if rc == "" && reasonCitation == "" && exitCitation == "" && wrc == "" {
+						continue
+					}
+					label := "Container"
+					if fmt.Sprint(cKind) == "init" {
+						label = "Init container"
+					}
+					text := label + " `" + InlineCapture(fmt.Sprint(name)) + "`"
+					if rc != "" {
+						text += " has " + restarts + " restarts" + rc
+					}
+					if wrc != "" && waitReason != "CrashLoopBackOff" {
+						text += "; waiting: " + waitReason + wrc
+						if wmc != "" && waitMsg != "" {
+							text += " (" + waitMsg + ")" + wmc
+						}
+					}
+					if reasonCitation != "" {
+						text += "; " + terminationLabel + ": " + reason + reasonCitation
+					}
+					if exitCitation != "" {
+						text += " (exit " + exit + ")" + exitCitation
+					}
+					if (reason == "OOMKilled" || exit == "137") && memCit != "" {
+						text += "; memory limit: " + memLimit + memCit
+					}
+					facts = append(facts, text+".")
+					if len(facts) >= 4 {
+						break
+					}
 				}
 			}
 
@@ -433,14 +528,16 @@ func DeterministicSummary(inv *core.Investigation) string {
 				facts = append(facts, fmt.Sprintf("At capture, %s `%s` was **%s** (%s).%s%s",
 					singularKind(o.Ref.Kind), InlineCapture(o.Ref.Name), status, summary, sc, sumc))
 			}
-			for n := range 5 {
-				cStatus, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/status", n))
-				cType, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/type", n))
-				if fmt.Sprint(cStatus) == "False" || fmt.Sprint(cType) == "Failed" || fmt.Sprint(cType) == "ReplicaFailure" {
-					reason, rc := find(o.ID, root, fmt.Sprintf("/details/conditions/%d/reason", n))
-					msg, mc := find(o.ID, root, fmt.Sprintf("/details/conditions/%d/message", n))
-					if rc != "" && reason != "" {
-						facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(fmt.Sprint(cType)), reason, msg, rc, mc))
+			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
+				for n := 0; n < min(len(conds), 5); n++ {
+					cStatus, _ := core.ResolveJSONPointer(root, condStatusPtrs[n])
+					cType, _ := core.ResolveJSONPointer(root, condTypePtrs[n])
+					if fmt.Sprint(cStatus) == "False" || fmt.Sprint(cType) == "Failed" || fmt.Sprint(cType) == "ReplicaFailure" {
+						reason, rc := find(o.ID, root, condReasonPtrs[n])
+						msg, mc := find(o.ID, root, condMsgPtrs[n])
+						if rc != "" && reason != "" {
+							facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(fmt.Sprint(cType)), reason, msg, rc, mc))
+						}
 					}
 				}
 			}
@@ -453,10 +550,12 @@ func DeterministicSummary(inv *core.Investigation) string {
 			}
 
 		case o.Source == "kubix/routing-analysis":
-			for n := range 5 {
-				finding, fc := find(o.ID, root, fmt.Sprintf("/findings/%d", n))
-				if fc != "" {
-					facts = append(facts, finding+"."+fc)
+			if findingsList := jsonSliceField(root, "findings"); len(findingsList) > 0 {
+				for n := 0; n < min(len(findingsList), 5); n++ {
+					finding, fc := find(o.ID, root, findingPtrs[n])
+					if fc != "" {
+						facts = append(facts, finding+"."+fc)
+					}
 				}
 			}
 			readyEP, rec := find(o.ID, root, "/ready_endpoints")
@@ -479,13 +578,18 @@ func DeterministicSummary(inv *core.Investigation) string {
 			if unsched, uc := find(o.ID, root, "/details/unschedulable"); uc != "" && unsched == "true" {
 				facts = append(facts, "Node `"+InlineCapture(o.Ref.Name)+"` is cordoned (`unschedulable=true`)."+uc)
 			}
-			for n := range 5 {
-				cType, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/type", n))
-				cStatus, _ := core.ResolveJSONPointer(root, fmt.Sprintf("/details/conditions/%d/status", n))
-				ct := fmt.Sprint(cType)
-				if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && fmt.Sprint(cStatus) == "True" {
-					reason, rc := find(o.ID, root, fmt.Sprintf("/details/conditions/%d/reason", n))
-					facts = append(facts, fmt.Sprintf("Node condition `%s=True` (%s).%s", ct, reason, rc))
+			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
+				for n := 0; n < min(len(conds), 5); n++ {
+					cm, _ := conds[n].(map[string]any)
+					if cm == nil {
+						continue
+					}
+					ct, _ := cm["type"].(string)
+					cs, _ := cm["status"].(string)
+					if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && cs == "True" {
+						reason, rc := find(o.ID, root, condReasonPtrs[n])
+						facts = append(facts, fmt.Sprintf("Node condition `%s=True` (%s).%s", ct, reason, rc))
+					}
 				}
 			}
 
@@ -542,8 +646,8 @@ func DeterministicSummary(inv *core.Investigation) string {
 	facts = append(facts, owners...)
 	facts = append(facts, events...)
 
-	healthy := IsHealthyCapture(inv)
 	var out strings.Builder
+	out.Grow(1024)
 	heading := investigationHeading(inv, healthy)
 	out.WriteString(heading + "\n\n**Captured observations**\n")
 	if len(facts) == 0 {
@@ -573,6 +677,19 @@ func DeterministicSummary(inv *core.Investigation) string {
 		out.WriteString("\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.")
 	}
 	return out.String()
+}
+
+func jsonSliceField(root any, keys ...string) []any {
+	cur := root
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[k]
+	}
+	s, _ := cur.([]any)
+	return s
 }
 
 func investigationHeading(inv *core.Investigation, healthy bool) string {
@@ -631,6 +748,25 @@ func IsHealthyCapture(inv *core.Investigation) bool {
 	if inv == nil {
 		return false
 	}
+	return isHealthyCaptureParsed(inv, parseJSONObservations(inv))
+}
+
+func jsonRefEquals(rootMap map[string]any, target core.ResourceRef) bool {
+	refMap, ok := rootMap["ref"].(map[string]any)
+	if !ok {
+		return false
+	}
+	kind, _ := refMap["kind"].(string)
+	ns, _ := refMap["namespace"].(string)
+	name, _ := refMap["name"].(string)
+	uid, _ := refMap["uid"].(string)
+	return kind == target.Kind && ns == target.Namespace && name == target.Name && uid == target.UID
+}
+
+func isHealthyCaptureParsed(inv *core.Investigation, parsed map[string]any) bool {
+	if inv == nil {
+		return false
+	}
 	if inv.Kind == "namespace" {
 		return false
 	}
@@ -640,13 +776,14 @@ func IsHealthyCapture(inv *core.Investigation) bool {
 			return false
 		}
 		if o.Source == "kubernetes/events" && o.Format == "json" && (o.State == "captured" || o.State == "sampled") {
-			var ev struct {
-				Events []core.Resource `json:"events"`
-			}
-			if json.Unmarshal([]byte(o.Payload), &ev) == nil {
-				for _, e := range ev.Events {
-					if strings.EqualFold(e.Status, "Warning") {
-						return false
+			if rootMap, ok := parsed[o.ID].(map[string]any); ok {
+				if evs, ok := rootMap["events"].([]any); ok {
+					for _, raw := range evs {
+						if em, ok := raw.(map[string]any); ok {
+							if status, _ := em["status"].(string); strings.EqualFold(status, "Warning") {
+								return false
+							}
+						}
 					}
 				}
 			}
@@ -654,16 +791,20 @@ func IsHealthyCapture(inv *core.Investigation) bool {
 		if o.Format != "json" || o.State != "captured" {
 			continue
 		}
+		rootMap, ok := parsed[o.ID].(map[string]any)
+		if !ok {
+			continue
+		}
 		switch {
 		case o.Source == "kubernetes/pods" && inv.Target.Kind == "pods":
-			var r core.Resource
-			if json.Unmarshal([]byte(o.Payload), &r) != nil || r.Ref != inv.Target {
+			if !jsonRefEquals(rootMap, inv.Target) {
 				continue
 			}
-			if r.Status != "Running" {
+			if status, _ := rootMap["status"].(string); status != "Running" {
 				return false
 			}
-			cs, ok := r.Details["containers"].([]any)
+			details, _ := rootMap["details"].(map[string]any)
+			cs, ok := details["containers"].([]any)
 			if !ok || len(cs) == 0 {
 				return false
 			}
@@ -681,36 +822,34 @@ func IsHealthyCapture(inv *core.Investigation) bool {
 			targetHealthy = true
 
 		case (o.Source == "kubernetes/deployments" || o.Source == "kubernetes/statefulsets" || o.Source == "kubernetes/daemonsets" || o.Source == "kubernetes/jobs") && o.Ref == inv.Target:
-			var r core.Resource
-			if json.Unmarshal([]byte(o.Payload), &r) != nil || r.Ref != inv.Target {
+			if !jsonRefEquals(rootMap, inv.Target) {
 				continue
 			}
-			if r.Status == "Available" || r.Status == "Ready" || r.Status == "Complete" {
+			status, _ := rootMap["status"].(string)
+			if status == "Available" || status == "Ready" || status == "Complete" {
 				targetHealthy = true
 			} else {
 				return false
 			}
 
 		case o.Source == "kubix/routing-analysis" && inv.Target.Kind == "services":
-			var analysis map[string]any
-			if json.Unmarshal([]byte(o.Payload), &analysis) == nil {
-				if h, ok := analysis["healthy"].(bool); ok {
-					if !h {
-						return false
-					}
-					targetHealthy = true
+			if h, ok := rootMap["healthy"].(bool); ok {
+				if !h {
+					return false
 				}
+				targetHealthy = true
 			}
 
 		case o.Source == "kubernetes/nodes" && inv.Target.Kind == "nodes":
-			var r core.Resource
-			if json.Unmarshal([]byte(o.Payload), &r) != nil || r.Ref != inv.Target {
+			if !jsonRefEquals(rootMap, inv.Target) {
 				continue
 			}
-			if r.Status != "Ready" || r.Details["unschedulable"] == true {
+			status, _ := rootMap["status"].(string)
+			details, _ := rootMap["details"].(map[string]any)
+			if status != "Ready" || details["unschedulable"] == true {
 				return false
 			}
-			if conds, ok := r.Details["conditions"].([]any); ok {
+			if conds, ok := details["conditions"].([]any); ok {
 				for _, raw := range conds {
 					cm, _ := raw.(map[string]any)
 					ct, _ := cm["type"].(string)
@@ -775,15 +914,27 @@ func LogStream(o core.Observation) string {
 }
 
 func InlineCapture(value string) string {
-	return strings.ReplaceAll(Prose(value, 400), "`", "'")
+	p := Prose(value, 400)
+	if strings.IndexByte(p, '`') >= 0 {
+		return strings.ReplaceAll(p, "`", "'")
+	}
+	return p
 }
 
 // Prose decodes HTML entities once and neutralizes brackets/ampersands so
 // untrusted cluster text cannot forge clickable [E#] evidence citations.
 func Prose(value string, maxChars int) string {
-	value = html.UnescapeString(value)
-	value = strings.NewReplacer("&", "＆", "[", "［", "]", "］").Replace(value)
-	return strings.ReplaceAll(redact.Text(value, maxChars), "\n", " ")
+	if strings.IndexByte(value, '&') >= 0 {
+		value = html.UnescapeString(value)
+	}
+	if strings.ContainsAny(value, "&[]") {
+		value = proseReplacer.Replace(value)
+	}
+	value = redact.Text(value, maxChars)
+	if strings.IndexByte(value, '\n') >= 0 {
+		value = strings.ReplaceAll(value, "\n", " ")
+	}
+	return value
 }
 
 func GapsSection(inv *core.Investigation) string {

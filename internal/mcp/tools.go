@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
@@ -31,7 +32,13 @@ var allowedResourceKindSet = map[string]bool{
 	"events": true, "nodes": true,
 }
 
+var cachedToolCatalog = buildToolCatalog()
+
 func toolCatalog() []map[string]any {
+	return cachedToolCatalog
+}
+
+func buildToolCatalog() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "kubix_collect_bundle",
@@ -204,7 +211,7 @@ func (s *Server) toolCollectBundle(ctx context.Context, rawArgs json.RawMessage)
 	defer cancel()
 	inv := collector.CollectInvestigation(callCtx, target, strings.TrimSpace(args.Container), nil)
 	b := bundle.Build(inv, s.version, s.demo)
-	s.storeInvestigation(b.Investigation)
+	s.storeInvestigationOwned(b.Investigation)
 
 	resp := s.baseEnvelope()
 	resp["investigation_id"] = b.Investigation.ID
@@ -236,17 +243,21 @@ func (s *Server) toolReadCitation(rawArgs json.RawMessage) map[string]any {
 		return toolError("citation_id not found in captured investigation")
 	}
 
-	var excerpt any = obs.Payload
+	var excerpt any
+	resolved := false
 	if cit.JSONPointer != "" {
 		if val, found := core.JSONPointerValue(obs.Payload, cit.JSONPointer); found {
 			excerpt = redact.Value(val, 16000)
+			resolved = true
 		}
 	} else if cit.LineStart > 0 {
 		lines := strings.Split(strings.TrimSuffix(obs.Payload, "\n"), "\n")
 		if cit.LineStart >= 1 && cit.LineEnd <= len(lines) {
 			excerpt = redact.Text(strings.Join(lines[cit.LineStart-1:cit.LineEnd], "\n"), 16000)
+			resolved = true
 		}
-	} else {
+	}
+	if !resolved {
 		excerpt = redact.Text(obs.Payload, 16000)
 	}
 
@@ -478,9 +489,15 @@ func toolJSON(payload map[string]any, isError bool) map[string]any {
 	if err != nil {
 		return toolError("failed to encode tool response")
 	}
-	text := string(encoded)
-	if len(text) > maxResponseBytes {
-		text = text[:maxResponseBytes] + "\n...[TRUNCATED TO 64 KiB MCP RESPONSE BUDGET]"
+	var text string
+	if len(encoded) > maxResponseBytes {
+		cut := encoded[:maxResponseBytes]
+		for len(cut) > 0 && !utf8.Valid(cut) {
+			cut = cut[:len(cut)-1]
+		}
+		text = string(cut) + "\n...[TRUNCATED TO 64 KiB MCP RESPONSE BUDGET]"
+	} else {
+		text = string(encoded)
 	}
 	return map[string]any{
 		"isError": isError,

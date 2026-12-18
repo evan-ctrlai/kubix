@@ -40,7 +40,12 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	if podList == nil {
 		c.add(podObs)
 	} else {
-		unhealthyRaw := make([]corev1.Pod, 0)
+		type rankedPod struct {
+			pod      *corev1.Pod
+			severity int
+			restarts int32
+		}
+		unhealthyRaw := make([]rankedPod, 0, min(len(podList.Items), 32))
 		healthyCount := 0
 		for i := range podList.Items {
 			item := &podList.Items[i]
@@ -51,23 +56,25 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				healthyCount++
 				continue
 			}
-			unhealthyRaw = append(unhealthyRaw, *item)
+			unhealthyRaw = append(unhealthyRaw, rankedPod{
+				pod:      item,
+				severity: podSeverity(item),
+				restarts: podTotalRestarts(item),
+			})
 		}
 		sort.SliceStable(unhealthyRaw, func(i, j int) bool {
-			si, sj := podSeverity(&unhealthyRaw[i]), podSeverity(&unhealthyRaw[j])
-			if si != sj {
-				return si > sj
+			if unhealthyRaw[i].severity != unhealthyRaw[j].severity {
+				return unhealthyRaw[i].severity > unhealthyRaw[j].severity
 			}
-			ri, rj := podTotalRestarts(&unhealthyRaw[i]), podTotalRestarts(&unhealthyRaw[j])
-			if ri != rj {
-				return ri > rj
+			if unhealthyRaw[i].restarts != unhealthyRaw[j].restarts {
+				return unhealthyRaw[i].restarts > unhealthyRaw[j].restarts
 			}
-			return unhealthyRaw[i].CreationTimestamp.After(unhealthyRaw[j].CreationTimestamp.Time)
+			return unhealthyRaw[i].pod.CreationTimestamp.After(unhealthyRaw[j].pod.CreationTimestamp.Time)
 		})
 		capped := min(len(unhealthyRaw), 20)
 		unhealthy := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			r := podResource(&unhealthyRaw[i])
+			r := podResource(unhealthyRaw[i].pod)
 			unhealthy = append(unhealthy, r)
 			c.addResource(r)
 		}
@@ -94,33 +101,41 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	if depList == nil {
 		c.add(depObs)
 	} else {
-		degraded := make([]core.Resource, 0)
+		type rankedDep struct {
+			dep      *appsv1.Deployment
+			degraded bool
+		}
+		unhealthyDeps := make([]rankedDep, 0, min(len(depList.Items), 20))
 		availableCount := 0
 		for i := range depList.Items {
 			item := &depList.Items[i]
 			if scope != "" && item.Namespace != scope {
 				continue
 			}
-			r := deploymentResource(item)
-			if r.Status == "Available" || r.Status == "ScaledToZero" {
+			status := deploymentStatus(item)
+			if status == "Available" || status == "ScaledToZero" {
 				availableCount++
 				continue
 			}
-			degraded = append(degraded, r)
+			unhealthyDeps = append(unhealthyDeps, rankedDep{
+				dep:      item,
+				degraded: status == "Degraded" || status == "Unavailable",
+			})
 		}
-		sort.SliceStable(degraded, func(i, j int) bool {
-			di := degraded[i].Status == "Degraded" || degraded[i].Status == "Unavailable"
-			dj := degraded[j].Status == "Degraded" || degraded[j].Status == "Unavailable"
-			if di != dj {
-				return di
+		sort.SliceStable(unhealthyDeps, func(i, j int) bool {
+			if unhealthyDeps[i].degraded != unhealthyDeps[j].degraded {
+				return unhealthyDeps[i].degraded
 			}
-			return degraded[i].Ref.Name < degraded[j].Ref.Name
+			return unhealthyDeps[i].dep.Name < unhealthyDeps[j].dep.Name
 		})
-		capped := min(len(degraded), 20)
+		capped := min(len(unhealthyDeps), 20)
+		degraded := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			c.addResource(degraded[i])
+			r := deploymentResource(unhealthyDeps[i].dep)
+			degraded = append(degraded, r)
+			c.addResource(r)
 		}
-		truncated := depList.Continue != "" || len(depList.Items) >= 100 || len(degraded) > capped
+		truncated := depList.Continue != "" || len(depList.Items) >= 100 || len(unhealthyDeps) > capped
 		depObs.State, depObs.ResourceVersion = "sampled", depList.ResourceVersion
 		if truncated {
 			c.limit("Namespace Deployments sample was bounded; additional deployments may exist")
@@ -128,8 +143,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		depObs.Payload = c.json(map[string]any{
 			"total_sampled":        len(depList.Items),
 			"available_count":      availableCount,
-			"degraded_count":       len(degraded),
-			"degraded_deployments": degraded[:capped],
+			"degraded_count":       len(unhealthyDeps),
+			"degraded_deployments": degraded,
 			"truncated":            truncated,
 		}, &depObs)
 		c.add(depObs)
@@ -172,23 +187,28 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	if evList == nil {
 		c.add(evObs)
 	} else {
-		rawEvents := make([]corev1.Event, 0, len(evList.Items))
-		for _, event := range evList.Items {
+		type timedEvent struct {
+			ev *corev1.Event
+			ts time.Time
+		}
+		rawEvents := make([]timedEvent, 0, len(evList.Items))
+		for i := range evList.Items {
+			event := &evList.Items[i]
 			if scope != "" && event.Namespace != scope {
 				continue
 			}
 			if event.Type != "" && event.Type != "Warning" {
 				continue
 			}
-			rawEvents = append(rawEvents, event)
+			rawEvents = append(rawEvents, timedEvent{ev: event, ts: eventTime(event)})
 		}
 		sort.SliceStable(rawEvents, func(i, j int) bool {
-			return eventTime(&rawEvents[i]).After(eventTime(&rawEvents[j]))
+			return rawEvents[i].ts.After(rawEvents[j].ts)
 		})
 		capped := min(len(rawEvents), crashLoopEventLimit)
 		events := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			event := rawEvents[i]
+			event := *rawEvents[i].ev
 			var stats redact.Stats
 			event.Message, stats = redact.TextWithStats(event.Message, 1000)
 			c.addRedactStats(stats)
@@ -209,25 +229,63 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	return c.caseData
 }
 
-func podSeverity(pod *corev1.Pod) int {
-	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodFailed {
-		return 5
+func deploymentStatus(deployment *appsv1.Deployment) string {
+	desired := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desired = *deployment.Spec.Replicas
 	}
-	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
+	if desired == 0 {
+		return "ScaledToZero"
+	}
+	status := "Progressing"
+	if deployment.Status.AvailableReplicas >= desired && deployment.Status.ObservedGeneration >= deployment.Generation {
+		status = "Available"
+	}
+	for _, item := range deployment.Status.Conditions[:min(len(deployment.Status.Conditions), 20)] {
+		if item.Type == appsv1.DeploymentProgressing && item.Status == corev1.ConditionFalse {
+			status = "Degraded"
+		}
+	}
+	return status
+}
+
+func containerStatusSeverity(statuses []corev1.ContainerStatus) int {
+	best := 0
+	for i := range statuses {
+		cs := &statuses[i]
 		if cs.State.Waiting != nil {
 			switch cs.State.Waiting.Reason {
 			case "CrashLoopBackOff", "OOMKilled":
 				return 5
 			case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError":
-				return 4
+				if best < 4 {
+					best = 4
+				}
 			}
 		}
-		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-			return 4
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 && best < 4 {
+			best = 4
 		}
 		if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
 			return 5
 		}
+	}
+	return best
+}
+
+func podSeverity(pod *corev1.Pod) int {
+	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodFailed {
+		return 5
+	}
+	best := containerStatusSeverity(pod.Status.ContainerStatuses)
+	if best == 5 {
+		return 5
+	}
+	if initBest := containerStatusSeverity(pod.Status.InitContainerStatuses); initBest > best {
+		best = initBest
+	}
+	if best > 0 {
+		return best
 	}
 	if pod.Status.Phase == corev1.PodPending {
 		return 3

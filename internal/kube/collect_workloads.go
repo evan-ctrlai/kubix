@@ -64,28 +64,32 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 	if rsList == nil {
 		c.add(rsObs)
 	} else {
-		owned := make([]appsv1.ReplicaSet, 0, len(rsList.Items))
-		for _, item := range rsList.Items {
+		type rankedRS struct {
+			rs  *appsv1.ReplicaSet
+			rev int
+		}
+		owned := make([]rankedRS, 0, len(rsList.Items))
+		for i := range rsList.Items {
+			item := &rsList.Items[i]
 			if isOwnedByUID(item.ObjectMeta, dep.UID) && item.Namespace == namespace {
-				owned = append(owned, item)
+				rev, _ := strconv.Atoi(item.Annotations["deployment.kubernetes.io/revision"])
+				owned = append(owned, rankedRS{rs: item, rev: rev})
 			}
 		}
 		sort.SliceStable(owned, func(i, j int) bool {
-			ri, _ := strconv.Atoi(owned[i].Annotations["deployment.kubernetes.io/revision"])
-			rj, _ := strconv.Atoi(owned[j].Annotations["deployment.kubernetes.io/revision"])
-			if ri != rj {
-				return ri > rj
+			if owned[i].rev != owned[j].rev {
+				return owned[i].rev > owned[j].rev
 			}
-			return owned[i].CreationTimestamp.After(owned[j].CreationTimestamp.Time)
+			return owned[i].rs.CreationTimestamp.After(owned[j].rs.CreationTimestamp.Time)
 		})
 		rsResources := make([]core.Resource, 0, min(len(owned), 10))
 		for i := 0; i < min(len(owned), 10); i++ {
-			r := replicaSetResource(&owned[i])
+			r := replicaSetResource(owned[i].rs)
 			rsResources = append(rsResources, r)
 			c.addResource(r)
 		}
 		if len(owned) > 0 {
-			newestRS = &owned[0]
+			newestRS = owned[0].rs
 		}
 		truncated := rsList.Continue != "" || len(owned) > 10
 		rsObs.State, rsObs.ResourceVersion = "sampled", rsList.ResourceVersion
@@ -296,14 +300,15 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		c.add(obs)
 		return
 	}
-	owned := make([]corev1.Pod, 0, len(podList.Items))
-	unhealthy := make([]corev1.Pod, 0, len(podList.Items))
-	for _, item := range podList.Items {
+	owned := make([]*corev1.Pod, 0, len(podList.Items))
+	unhealthy := make([]*corev1.Pod, 0, min(len(podList.Items), 16))
+	for i := range podList.Items {
+		item := &podList.Items[i]
 		if !isOwnedByUID(item.ObjectMeta, ownerUID) || item.Namespace != namespace {
 			continue
 		}
 		owned = append(owned, item)
-		if !isPodHealthy(&item) {
+		if !isPodHealthy(item) {
 			unhealthy = append(unhealthy, item)
 		}
 	}
@@ -313,15 +318,15 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 	})
 	sample := make([]core.Resource, 0, min(len(owned), 10))
 	for i := 0; i < min(len(unhealthy), 10); i++ {
-		r := podResource(&unhealthy[i])
+		r := podResource(unhealthy[i])
 		sample = append(sample, r)
 		c.addResource(r)
 	}
 	for i := 0; i < len(owned) && len(sample) < 10; i++ {
-		if !isPodHealthy(&owned[i]) {
+		if !isPodHealthy(owned[i]) {
 			continue
 		}
-		r := podResource(&owned[i])
+		r := podResource(owned[i])
 		sample = append(sample, r)
 		c.addResource(r)
 	}

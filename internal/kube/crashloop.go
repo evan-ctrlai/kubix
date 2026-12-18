@@ -245,8 +245,13 @@ func podNeedsPVCCheck(pod *corev1.Pod) bool {
 	if pod.Status.Phase == corev1.PodPending {
 		return true
 	}
-	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
-		if cs.State.Waiting != nil && cs.State.Waiting.Reason == "ContainerCreating" {
+	for i := range pod.Status.ContainerStatuses {
+		if w := pod.Status.ContainerStatuses[i].State.Waiting; w != nil && w.Reason == "ContainerCreating" {
+			return true
+		}
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		if w := pod.Status.InitContainerStatuses[i].State.Waiting; w != nil && w.Reason == "ContainerCreating" {
 			return true
 		}
 	}
@@ -265,14 +270,9 @@ func podUnschedulable(pod *corev1.Pod) bool {
 	return false
 }
 
-func podNeedsNodeCheck(pod *corev1.Pod) bool {
-	if pod.Spec.NodeName == "" {
-		return false
-	}
-	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodUnknown {
-		return true
-	}
-	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
+func containerStatusesNeedNodeCheck(statuses []corev1.ContainerStatus) bool {
+	for i := range statuses {
+		cs := &statuses[i]
 		if cs.State.Terminated != nil && (cs.State.Terminated.Reason == "OOMKilled" || cs.State.Terminated.ExitCode == 137) {
 			return true
 		}
@@ -283,20 +283,43 @@ func podNeedsNodeCheck(pod *corev1.Pod) bool {
 	return false
 }
 
+func podNeedsNodeCheck(pod *corev1.Pod) bool {
+	if pod.Spec.NodeName == "" {
+		return false
+	}
+	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodUnknown {
+		return true
+	}
+	return containerStatusesNeedNodeCheck(pod.Status.ContainerStatuses) ||
+		containerStatusesNeedNodeCheck(pod.Status.InitContainerStatuses)
+}
+
+func findContainerStatus(pod *corev1.Pod, name string) *corev1.ContainerStatus {
+	for i := range pod.Status.ContainerStatuses {
+		if pod.Status.ContainerStatuses[i].Name == name {
+			return &pod.Status.ContainerStatuses[i]
+		}
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		if pod.Status.InitContainerStatuses[i].Name == name {
+			return &pod.Status.InitContainerStatuses[i]
+		}
+	}
+	return nil
+}
+
 func containerNeverStarted(pod *corev1.Pod, name string) bool {
-	states := append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...)
-	for _, item := range states {
-		if item.Name != name {
-			continue
-		}
-		if item.RestartCount > 0 || item.LastTerminationState.Terminated != nil || item.State.Running != nil || item.State.Terminated != nil {
-			return false
-		}
-		if item.State.Waiting != nil {
-			switch item.State.Waiting.Reason {
-			case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "ContainerCreating", "InvalidImageName":
-				return true
-			}
+	item := findContainerStatus(pod, name)
+	if item == nil {
+		return false
+	}
+	if item.RestartCount > 0 || item.LastTerminationState.Terminated != nil || item.State.Running != nil || item.State.Terminated != nil {
+		return false
+	}
+	if item.State.Waiting != nil {
+		switch item.State.Waiting.Reason {
+		case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "ContainerCreating", "InvalidImageName":
+			return true
 		}
 	}
 	return false
@@ -379,33 +402,30 @@ func containerInstance(pod *corev1.Pod, name string) string {
 	if name == "" {
 		return ""
 	}
-	states := append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...)
-	for _, item := range states {
-		if item.Name != name {
-			continue
-		}
-		last, current, started := "", "", ""
-		identifiable := item.ContainerID != "" || item.RestartCount > 0
-		if item.LastTerminationState.Terminated != nil {
-			terminated := item.LastTerminationState.Terminated
-			last = terminated.ContainerID + "/" + terminated.FinishedAt.Time.Format(time.RFC3339Nano)
-			identifiable = identifiable || terminated.ContainerID != "" || !terminated.FinishedAt.IsZero()
-		}
-		if item.State.Terminated != nil {
-			terminated := item.State.Terminated
-			current = terminated.ContainerID + "/" + terminated.FinishedAt.Time.Format(time.RFC3339Nano)
-			identifiable = identifiable || terminated.ContainerID != "" || !terminated.FinishedAt.IsZero()
-		}
-		if item.State.Running != nil && !item.State.Running.StartedAt.IsZero() {
-			started = item.State.Running.StartedAt.Time.Format(time.RFC3339Nano)
-			identifiable = true
-		}
-		if !identifiable {
-			return ""
-		}
-		return fmt.Sprintf("%s/%d/%s/%s/%s", item.ContainerID, item.RestartCount, last, current, started)
+	item := findContainerStatus(pod, name)
+	if item == nil {
+		return ""
 	}
-	return ""
+	last, current, started := "", "", ""
+	identifiable := item.ContainerID != "" || item.RestartCount > 0
+	if item.LastTerminationState.Terminated != nil {
+		terminated := item.LastTerminationState.Terminated
+		last = terminated.ContainerID + "/" + terminated.FinishedAt.Time.Format(time.RFC3339Nano)
+		identifiable = identifiable || terminated.ContainerID != "" || !terminated.FinishedAt.IsZero()
+	}
+	if item.State.Terminated != nil {
+		terminated := item.State.Terminated
+		current = terminated.ContainerID + "/" + terminated.FinishedAt.Time.Format(time.RFC3339Nano)
+		identifiable = identifiable || terminated.ContainerID != "" || !terminated.FinishedAt.IsZero()
+	}
+	if item.State.Running != nil && !item.State.Running.StartedAt.IsZero() {
+		started = item.State.Running.StartedAt.Time.Format(time.RFC3339Nano)
+		identifiable = true
+	}
+	if !identifiable {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d/%s/%s/%s", item.ContainerID, item.RestartCount, last, current, started)
 }
 
 // API limits are requested, then enforced locally as well. Redaction can expand

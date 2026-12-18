@@ -179,15 +179,17 @@ func (c *captureSession) json(value any, observation *core.Observation) string {
 func (c *captureSession) resource(observation core.Observation, resource core.Resource) {
 	observation.Ref = resource.Ref
 	observation.Notes = append(observation.Notes, "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded")
-	if encoded, err := json.Marshal(resource); err != nil || len(encoded) > observationByteLimit {
+	if encoded, err := json.Marshal(resource); err == nil && len(encoded) <= observationByteLimit {
+		observation.Payload = string(encoded)
+	} else {
 		// Bound the browser copy as well as the serialized observation. Keeping a
 		// large Details map here would bypass the evidence payload limit.
 		resource.Details = map[string]any{"omitted": true, "reason": "Sanitized resource details exceeded the 64 KiB capture limit"}
 		observation.State = "sampled"
 		observation.Notes = append(observation.Notes, "Resource details exceeded the capture limit; only identity, status, and summary were retained")
 		c.limit(observation.Title + ": resource details were omitted because of the capture limit")
+		observation.Payload = c.json(resource, &observation)
 	}
-	observation.Payload = c.json(resource, &observation)
 	c.add(observation)
 	c.addResource(resource)
 }
