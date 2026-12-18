@@ -141,18 +141,18 @@ func (c *captureSession) limit(message string) {
 	c.caseData.Limitations = append(c.caseData.Limitations, message)
 }
 
-func (c *captureSession) add(observation core.Observation) {
+func (c *captureSession) add(observation core.Observation) core.EvidenceCitation {
 	for n, message := range observation.Errors {
 		var stats redact.Stats
 		observation.Errors[n], stats = redact.TextWithStats(message, 1000)
 		c.addRedactStats(stats)
 		c.limit(observation.Title + ": " + observation.Errors[n])
 	}
-	c.caseData.AddObservation(observation)
+	return c.caseData.AddObservation(observation)
 }
 
-func (c *captureSession) gap(title, source string, ref core.ResourceRef, query, message string) {
-	c.add(core.Observation{
+func (c *captureSession) gap(title, source string, ref core.ResourceRef, query, message string) core.EvidenceCitation {
+	return c.add(core.Observation{
 		Title: title, Source: source, Ref: ref, Query: query,
 		State: "unavailable", Format: "json", Errors: []string{message},
 	})
@@ -176,7 +176,7 @@ func (c *captureSession) json(value any, observation *core.Observation) string {
 	return `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`
 }
 
-func (c *captureSession) resource(observation core.Observation, resource core.Resource) {
+func (c *captureSession) resource(observation core.Observation, resource core.Resource) core.EvidenceCitation {
 	observation.Ref = resource.Ref
 	observation.Notes = append(observation.Notes, "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded")
 	if encoded, err := json.Marshal(resource); err == nil && len(encoded) <= observationByteLimit {
@@ -190,8 +190,9 @@ func (c *captureSession) resource(observation core.Observation, resource core.Re
 		c.limit(observation.Title + ": resource details were omitted because of the capture limit")
 		observation.Payload = c.json(resource, &observation)
 	}
-	c.add(observation)
+	cit := c.add(observation)
 	c.addResource(resource)
+	return cit
 }
 
 func (c *captureSession) addResource(resource core.Resource) {

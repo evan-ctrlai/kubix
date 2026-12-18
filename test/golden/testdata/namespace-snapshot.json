@@ -1,0 +1,313 @@
+{
+  "schema_version": "kubix.bundle/v1",
+  "kubix_version": "0.3.0-golden",
+  "generated_at": "2026-12-17T12:00:05Z",
+  "untrusted_cluster_data": true,
+  "context": "prod-us",
+  "namespace": "payments",
+  "target": {
+    "kind": "namespace",
+    "namespace": "payments",
+    "name": "payments"
+  },
+  "redaction_summary": {
+    "secrets_redacted": 0,
+    "sensitive_keys_redacted": 0,
+    "controls_stripped": 0,
+    "truncations": 0
+  },
+  "summary_markdown": "**Namespace incident snapshot · payments**\n\n**Captured observations**\n- Namespace Pods sample found **1** unhealthy/restarting Pod(s). [E5]\n- Namespace Deployments sample found **1** degraded/progressing Deployment(s). [E9]\n- Namespace Services sample retained **20** [E14] of **21** [E13] fetched Service(s) (1 omitted by cap [E15]; truncated).\n- A related event reports: BackOff: Back-off restarting container checkout. [E16]\n\n**Gaps and limits**\n- Namespace Services sample was truncated: retained 20 of 21 fetched (1 omitted by the 20-Service cap)\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Namespace snapshot examines bounded pages (up to 100 Pods/Deployments, 50 Services, and 50 Warning Events), prioritizing unhealthy workloads and newest events before capping\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "investigation": {
+    "id": "namespace-golden-payments",
+    "kind": "namespace",
+    "context": "prod-us",
+    "namespace": "payments",
+    "target": {
+      "kind": "namespace",
+      "namespace": "payments",
+      "name": "payments"
+    },
+    "started_at": "2026-12-17T12:00:00Z",
+    "finished_at": "2026-12-17T12:00:05Z",
+    "resources": [
+      {
+        "ref": {
+          "kind": "pods",
+          "namespace": "payments",
+          "name": "checkout-restarting-1",
+          "uid": "uid-pod-restart-1"
+        },
+        "status": "Running",
+        "summary": "Ready 1/1 | restarts 4 | node worker-01",
+        "details": {
+          "conditions": [
+            {
+              "last_transition_time": "2026-12-17T11:30:00Z",
+              "message": "",
+              "reason": "",
+              "status": "True",
+              "type": "Ready"
+            }
+          ],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/checkout:2.4.0",
+              "kind": "regular",
+              "last_state": {},
+              "name": "checkout",
+              "ports": [],
+              "ready": true,
+              "resources": {
+                "limits": {},
+                "requests": {}
+              },
+              "restart_count": 4,
+              "state": {}
+            }
+          ],
+          "created_at": "2026-12-17T11:30:00Z",
+          "generation": 0,
+          "labels": {
+            "app": "checkout"
+          },
+          "labels_truncated": false,
+          "message": "",
+          "node_name": "worker-01",
+          "owners": [],
+          "phase": "Running",
+          "reason": "",
+          "restart_policy": ""
+        }
+      },
+      {
+        "ref": {
+          "kind": "deployments",
+          "namespace": "payments",
+          "name": "payments-api",
+          "uid": "uid-dep-stalled-1"
+        },
+        "status": "Progressing",
+        "summary": "Ready 2/2 | updated 1",
+        "details": {
+          "available_replicas": 2,
+          "conditions": [
+            {
+              "last_transition_time": "2026-12-17T11:30:00Z",
+              "message": "",
+              "reason": "",
+              "status": "True",
+              "type": "Available"
+            },
+            {
+              "last_transition_time": "2026-12-17T11:58:00Z",
+              "message": "",
+              "reason": "ReplicaSetUpdated",
+              "status": "True",
+              "type": "Progressing"
+            }
+          ],
+          "containers": [
+            {
+              "has_liveness_probe": false,
+              "has_readiness_probe": false,
+              "has_startup_probe": false,
+              "image": "registry.example.internal/payments:v4.2.0",
+              "kind": "regular",
+              "name": "api",
+              "ports": [],
+              "resources": {
+                "limits": {},
+                "requests": {}
+              }
+            }
+          ],
+          "created_at": "2026-12-17T11:30:00Z",
+          "desired_replicas": 2,
+          "generation": 4,
+          "observed_generation": 4,
+          "ready_replicas": 2,
+          "replicas": 3,
+          "unavailable_replicas": 1,
+          "updated_replicas": 1
+        }
+      }
+    ],
+    "observations": [
+      {
+        "id": "O1",
+        "title": "Namespace Pods",
+        "source": "kubernetes/pods",
+        "ref": {
+          "kind": "namespace",
+          "namespace": "payments",
+          "name": "payments"
+        },
+        "resource_version": "801",
+        "captured_at": "2026-12-17T12:00:01Z",
+        "state": "sampled",
+        "query": "LIST pods namespace=payments limit=100",
+        "format": "json",
+        "payload": "{\"fetched_count\":1,\"healthy_count\":0,\"omitted_count\":0,\"retained_count\":1,\"total_sampled\":1,\"truncated\":false,\"unhealthy_count\":1,\"unhealthy_pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"checkout-restarting-1\",\"uid\":\"uid-pod-restart-1\"},\"status\":\"Running\",\"summary\":\"Ready 1/1 | restarts 4 | node worker-01\",\"details\":{\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:30:00Z\",\"message\":\"\",\"reason\":\"\",\"status\":\"True\",\"type\":\"Ready\"}],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"checkout\",\"ports\":[],\"ready\":true,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":4,\"state\":{}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"generation\":0,\"labels\":{\"app\":\"checkout\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-01\",\"owners\":[],\"phase\":\"Running\",\"reason\":\"\",\"restart_policy\":\"\"}}]}"
+      },
+      {
+        "id": "O2",
+        "title": "Namespace Deployments",
+        "source": "kubernetes/deployments",
+        "ref": {
+          "kind": "namespace",
+          "namespace": "payments",
+          "name": "payments"
+        },
+        "resource_version": "802",
+        "captured_at": "2026-12-17T12:00:02Z",
+        "state": "sampled",
+        "query": "LIST deployments namespace=payments limit=100",
+        "format": "json",
+        "payload": "{\"available_count\":0,\"degraded_count\":1,\"degraded_deployments\":[{\"ref\":{\"kind\":\"deployments\",\"namespace\":\"payments\",\"name\":\"payments-api\",\"uid\":\"uid-dep-stalled-1\"},\"status\":\"Progressing\",\"summary\":\"Ready 2/2 | updated 1\",\"details\":{\"available_replicas\":2,\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:30:00Z\",\"message\":\"\",\"reason\":\"\",\"status\":\"True\",\"type\":\"Available\"},{\"last_transition_time\":\"2026-12-17T11:58:00Z\",\"message\":\"\",\"reason\":\"ReplicaSetUpdated\",\"status\":\"True\",\"type\":\"Progressing\"}],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"name\":\"api\",\"ports\":[],\"resources\":{\"limits\":{},\"requests\":{}}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"desired_replicas\":2,\"generation\":4,\"observed_generation\":4,\"ready_replicas\":2,\"replicas\":3,\"unavailable_replicas\":1,\"updated_replicas\":1}}],\"fetched_count\":1,\"omitted_count\":0,\"retained_count\":1,\"total_sampled\":1,\"truncated\":false}"
+      },
+      {
+        "id": "O3",
+        "title": "Namespace Services",
+        "source": "kubernetes/services",
+        "ref": {
+          "kind": "namespace",
+          "namespace": "payments",
+          "name": "payments"
+        },
+        "resource_version": "803",
+        "captured_at": "2026-12-17T12:00:03Z",
+        "state": "sampled",
+        "query": "LIST services namespace=payments limit=50",
+        "format": "json",
+        "payload": "{\"fetched_count\":21,\"omitted_count\":1,\"retained_count\":20,\"services\":[{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-01\",\"uid\":\"uid-svc-01\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.10 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.10\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-02\",\"uid\":\"uid-svc-02\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.11 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.11\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-03\",\"uid\":\"uid-svc-03\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.12 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.12\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-04\",\"uid\":\"uid-svc-04\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.13 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.13\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-05\",\"uid\":\"uid-svc-05\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.14 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.14\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-06\",\"uid\":\"uid-svc-06\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.15 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.15\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-07\",\"uid\":\"uid-svc-07\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.16 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.16\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-08\",\"uid\":\"uid-svc-08\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.17 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.17\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-09\",\"uid\":\"uid-svc-09\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.18 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.18\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-10\",\"uid\":\"uid-svc-10\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.19 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.19\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-11\",\"uid\":\"uid-svc-11\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.20 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.20\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-12\",\"uid\":\"uid-svc-12\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.21 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.21\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-13\",\"uid\":\"uid-svc-13\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.22 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.22\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-14\",\"uid\":\"uid-svc-14\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.23 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.23\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-15\",\"uid\":\"uid-svc-15\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.24 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.24\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-16\",\"uid\":\"uid-svc-16\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.25 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.25\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-17\",\"uid\":\"uid-svc-17\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.26 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.26\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-18\",\"uid\":\"uid-svc-18\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.27 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.27\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-19\",\"uid\":\"uid-svc-19\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.28 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.28\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}},{\"ref\":{\"kind\":\"services\",\"namespace\":\"payments\",\"name\":\"svc-20\",\"uid\":\"uid-svc-20\"},\"status\":\"ClusterIP\",\"summary\":\"10.96.1.29 | 80/TCP\",\"details\":{\"cluster_ip\":\"10.96.1.29\",\"created_at\":\"2026-12-17T11:30:00Z\",\"external_name\":\"\",\"ports\":[{\"name\":\"http\",\"node_port\":0,\"port\":80,\"protocol\":\"TCP\",\"target_port\":\"8080\"}],\"selector\":{}}}],\"total_sampled\":21,\"truncated\":true}",
+        "notes": [
+          "Namespace Services sample was truncated: retained 20 of 21 fetched (1 omitted by the 20-Service cap)"
+        ]
+      },
+      {
+        "id": "O4",
+        "title": "Namespace Warning events",
+        "source": "kubernetes/events",
+        "ref": {
+          "kind": "namespace",
+          "namespace": "payments",
+          "name": "payments"
+        },
+        "resource_version": "804",
+        "captured_at": "2026-12-17T12:00:04Z",
+        "state": "sampled",
+        "query": "LIST events namespace=payments field_selector=type=Warning limit=50",
+        "format": "json",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-ns-warn-1\",\"uid\":\"uid-ev-ns-1\"},\"status\":\"Warning\",\"summary\":\"BackOff: Back-off restarting container checkout\",\"details\":{\"count\":4,\"created_at\":\"2026-12-17T11:58:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"checkout-restarting-1\",\"namespace\":\"payments\",\"uid\":\"uid-pod-restart-1\"},\"last_timestamp\":\"2026-12-17T11:58:00Z\",\"message\":\"Back-off restarting container checkout\",\"reason\":\"BackOff\"}}],\"matched_count\":1,\"truncated\":false}"
+      }
+    ],
+    "citations": [
+      {
+        "id": "E1",
+        "observation_id": "O1",
+        "label": "Namespace Pods"
+      },
+      {
+        "id": "E2",
+        "observation_id": "O2",
+        "label": "Namespace Deployments"
+      },
+      {
+        "id": "E3",
+        "observation_id": "O3",
+        "label": "Namespace Services"
+      },
+      {
+        "id": "E4",
+        "observation_id": "O4",
+        "label": "Namespace Warning events"
+      },
+      {
+        "id": "E5",
+        "observation_id": "O1",
+        "label": "Namespace Pods · unhealthy count",
+        "json_pointer": "/unhealthy_count"
+      },
+      {
+        "id": "E6",
+        "observation_id": "O1",
+        "label": "Namespace Pods · fetched count",
+        "json_pointer": "/fetched_count"
+      },
+      {
+        "id": "E7",
+        "observation_id": "O1",
+        "label": "Namespace Pods · retained count",
+        "json_pointer": "/retained_count"
+      },
+      {
+        "id": "E8",
+        "observation_id": "O1",
+        "label": "Namespace Pods · omitted count",
+        "json_pointer": "/omitted_count"
+      },
+      {
+        "id": "E9",
+        "observation_id": "O2",
+        "label": "Namespace Deployments · degraded count",
+        "json_pointer": "/degraded_count"
+      },
+      {
+        "id": "E10",
+        "observation_id": "O2",
+        "label": "Namespace Deployments · fetched count",
+        "json_pointer": "/fetched_count"
+      },
+      {
+        "id": "E11",
+        "observation_id": "O2",
+        "label": "Namespace Deployments · retained count",
+        "json_pointer": "/retained_count"
+      },
+      {
+        "id": "E12",
+        "observation_id": "O2",
+        "label": "Namespace Deployments · omitted count",
+        "json_pointer": "/omitted_count"
+      },
+      {
+        "id": "E13",
+        "observation_id": "O3",
+        "label": "Namespace Services · fetched count",
+        "json_pointer": "/fetched_count"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O3",
+        "label": "Namespace Services · retained count",
+        "json_pointer": "/retained_count"
+      },
+      {
+        "id": "E15",
+        "observation_id": "O3",
+        "label": "Namespace Services · omitted count",
+        "json_pointer": "/omitted_count"
+      },
+      {
+        "id": "E16",
+        "observation_id": "O4",
+        "label": "Namespace Warning events · summary",
+        "json_pointer": "/events/0/summary"
+      }
+    ],
+    "limitations": [
+      "Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read",
+      "Namespace snapshot examines bounded pages (up to 100 Pods/Deployments, 50 Services, and 50 Warning Events), prioritizing unhealthy workloads and newest events before capping",
+      "Namespace Services sample was truncated: retained 20 of 21 fetched (1 omitted by the 20-Service cap)"
+    ],
+    "redactions": {
+      "secrets_redacted": 0,
+      "sensitive_keys_redacted": 0,
+      "controls_stripped": 0,
+      "truncations": 0
+    }
+  }
+}

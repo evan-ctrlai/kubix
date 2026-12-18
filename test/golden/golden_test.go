@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -623,12 +624,141 @@ func scenarioRBAC403Degraded() goldenScenario {
 	}
 }
 
+func scenarioNamespaceSnapshot() goldenScenario {
+	const ns = "payments"
+	tCreated := metav1.NewTime(time.Date(2026, 12, 17, 11, 30, 0, 0, time.UTC))
+	tWarn := metav1.NewTime(time.Date(2026, 12, 17, 11, 58, 0, 0, time.UTC))
+	replicas2 := int32(2)
+
+	return goldenScenario{
+		name:    "namespace-snapshot",
+		fixedID: "namespace-golden-payments",
+		target:  core.ResourceRef{Kind: "namespace", Namespace: ns, Name: ns},
+		build: func(t *testing.T) *kube.Backend {
+			restartingPod := corev1.Pod{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "checkout-restarting-1", Namespace: ns, UID: "uid-pod-restart-1", ResourceVersion: "801",
+					CreationTimestamp: tCreated,
+					Labels:            map[string]string{"app": "checkout"},
+				},
+				Spec: corev1.PodSpec{
+					NodeName:   "worker-01",
+					Containers: []corev1.Container{{Name: "checkout", Image: "registry.example.internal/checkout:2.4.0"}},
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: tCreated}},
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "checkout", Ready: true, RestartCount: 4, ContainerID: "containerd://checkout-r4",
+					}},
+				},
+			}
+			stalledDep := appsv1.Deployment{
+				TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "payments-api", Namespace: ns, UID: "uid-dep-stalled-1", Generation: 4, ResourceVersion: "802",
+					CreationTimestamp: tCreated,
+				},
+				Spec: appsv1.DeploymentSpec{
+					Replicas: &replicas2,
+					Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "payments-api"}},
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "registry.example.internal/payments:v4.2.0"}}},
+					},
+				},
+				Status: appsv1.DeploymentStatus{
+					ObservedGeneration: 4, Replicas: 3, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2, UnavailableReplicas: 1,
+					Conditions: []appsv1.DeploymentCondition{
+						{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, LastTransitionTime: tCreated},
+						{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastTransitionTime: tWarn},
+					},
+				},
+			}
+			services := make([]corev1.Service, 21)
+			for i := range services {
+				name := fmt.Sprintf("svc-%02d", i+1)
+				services[i] = corev1.Service{
+					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+					ObjectMeta: metav1.ObjectMeta{
+						Name: name, Namespace: ns, UID: types.UID("uid-" + name), ResourceVersion: "803",
+						CreationTimestamp: tCreated,
+					},
+					Spec: corev1.ServiceSpec{
+						Type:      corev1.ServiceTypeClusterIP,
+						ClusterIP: fmt.Sprintf("10.96.1.%d", i+10),
+						Ports:     []corev1.ServicePort{{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromInt32(8080)}},
+					},
+				}
+			}
+			events := &corev1.EventList{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "EventList"},
+				ListMeta: metav1.ListMeta{ResourceVersion: "804"},
+				Items: []corev1.Event{{
+					ObjectMeta:     metav1.ObjectMeta{Name: "ev-ns-warn-1", Namespace: ns, UID: "uid-ev-ns-1", CreationTimestamp: tWarn},
+					InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: restartingPod.Name, Namespace: ns, UID: restartingPod.UID},
+					Type:           "Warning", Reason: "BackOff", Message: "Back-off restarting container checkout", Count: 4, LastTimestamp: tWarn,
+				}},
+			}
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v1/namespaces/"+ns+"/pods", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, &corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, ListMeta: metav1.ListMeta{ResourceVersion: "801"}, Items: []corev1.Pod{restartingPod}})
+			})
+			mux.HandleFunc("/apis/apps/v1/namespaces/"+ns+"/deployments", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, &appsv1.DeploymentList{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "DeploymentList"}, ListMeta: metav1.ListMeta{ResourceVersion: "802"}, Items: []appsv1.Deployment{stalledDep}})
+			})
+			mux.HandleFunc("/api/v1/namespaces/"+ns+"/services", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, &corev1.ServiceList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceList"}, ListMeta: metav1.ListMeta{ResourceVersion: "803"}, Items: services})
+			})
+			mux.HandleFunc("/api/v1/namespaces/"+ns+"/events", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, events)
+			})
+			return newFixtureBackend(t, "prod-us", ns, mux)
+		},
+		verifyInv: func(t *testing.T, b bundle.Bundle, jsonStr, mdStr string) {
+			if bundle.IsHealthyCapture(b.Investigation) {
+				t.Errorf("namespace snapshot must not be reported healthy")
+			}
+			for _, want := range []string{
+				"**Top findings:** 1 unhealthy Pod(s) · 1 degraded Deployment(s) · Services truncated (20/21 retained)",
+				"Namespace Pods sample found **1** unhealthy/restarting Pod(s).",
+				"Namespace Deployments sample found **1** degraded/progressing Deployment(s).",
+				"Namespace Services sample retained **20**",
+				"of **21**",
+				"1 omitted by cap",
+			} {
+				if !strings.Contains(mdStr, want) {
+					t.Errorf("namespace-snapshot markdown missing %q:\n%s", want, mdStr)
+				}
+			}
+			var foundSvc bool
+			for _, obs := range b.Investigation.Observations {
+				if obs.Title == "Namespace Services" {
+					foundSvc = true
+					retained, _ := core.JSONPointerValue(obs.Payload, "/retained_count")
+					fetched, _ := core.JSONPointerValue(obs.Payload, "/fetched_count")
+					omitted, _ := core.JSONPointerValue(obs.Payload, "/omitted_count")
+					trunc, _ := core.JSONPointerValue(obs.Payload, "/truncated")
+					if retained != float64(20) || fetched != float64(21) || omitted != float64(1) || trunc != true {
+						t.Errorf("unexpected Namespace Services metadata: retained=%v fetched=%v omitted=%v truncated=%v", retained, fetched, omitted, trunc)
+					}
+				}
+			}
+			if !foundSvc {
+				t.Errorf("missing Namespace Services observation")
+			}
+		},
+	}
+}
+
 func TestGoldenBundleAndMarkdownSnapshots(t *testing.T) {
 	scenarios := []goldenScenario{
 		scenarioCrashLoop(),
 		scenarioOOMKilled(),
 		scenarioStalledRollout(),
 		scenarioRBAC403Degraded(),
+		scenarioNamespaceSnapshot(),
 	}
 
 	testdataDir := filepath.Join("testdata")

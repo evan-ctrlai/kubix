@@ -452,7 +452,7 @@ func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
 		ports = append(ports, map[string]any{"name": name, "port": port, "protocol": protocol, "app_protocol": appProtocol})
 	}
 
-	readyCount, readyKnownCount := 0, 0
+	readyCount, readyKnownCount, readyUnsetCount, effectiveReadyCount := 0, 0, 0, 0
 	endpoints := []any{}
 	for _, item := range slice.Endpoints[:min(len(slice.Endpoints), maxEndpoints)] {
 		conditions := map[string]any{}
@@ -461,7 +461,11 @@ func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
 			conditions["ready"] = *item.Conditions.Ready
 			if *item.Conditions.Ready {
 				readyCount++
+				effectiveReadyCount++
 			}
+		} else {
+			readyUnsetCount++
+			effectiveReadyCount++
 		}
 		if item.Conditions.Serving != nil {
 			conditions["serving"] = *item.Conditions.Serving
@@ -488,9 +492,11 @@ func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
 		"service_name": slice.Labels[discoveryv1.LabelServiceName], "address_type": slice.AddressType,
 		"ports": ports, "endpoints": endpoints, "endpoint_count": len(slice.Endpoints),
 		"ready_count_sampled": readyCount, "ready_condition_count_sampled": readyKnownCount,
-		"sampled_endpoint_count": observedEndpoints,
-		"endpoints_truncated":    len(slice.Endpoints) > maxEndpoints,
-		"created_at":             timestamp(slice.CreationTimestamp),
+		"ready_unset_count_sampled":     readyUnsetCount,
+		"effective_ready_count_sampled": effectiveReadyCount,
+		"sampled_endpoint_count":        observedEndpoints,
+		"endpoints_truncated":           len(slice.Endpoints) > maxEndpoints,
+		"created_at":                    timestamp(slice.CreationTimestamp),
 	})
 }
 

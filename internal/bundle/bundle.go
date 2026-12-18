@@ -96,10 +96,15 @@ func buildFocusedGeneralJSONSpecs() []core.PointerCitationSpec {
 		"/details/pvc_refs",
 		"/ready_endpoints",
 		"/total_endpoints",
+		"/raw_ready_unset",
+		"/conflicting_duplicate_endpoints",
 		"/matched_pods",
 		"/ready_pods",
 		"/unhealthy_count",
 		"/degraded_count",
+		"/fetched_count",
+		"/retained_count",
+		"/omitted_count",
 		"/count",
 	)
 	for n := range 5 {
@@ -356,7 +361,25 @@ func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, 
 		}
 		root := parsed[idx].root
 		switch {
-		case o.Source == "kubernetes/pods" && o.Ref == inv.Target:
+		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
+			if cnt, ok := core.ResolveJSONPointer(root, "/unhealthy_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" unhealthy Pod(s)")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
+			if cnt, ok := core.ResolveJSONPointer(root, "/degraded_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" degraded Deployment(s)")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/services":
+			if tr, ok := core.ResolveJSONPointer(root, "/truncated"); ok && fmt.Sprint(tr) == "true" {
+				retained, rok := core.ResolveJSONPointer(root, "/retained_count")
+				fetched, fok := core.ResolveJSONPointer(root, "/fetched_count")
+				if rok && fok {
+					highlights = append(highlights, fmt.Sprintf("Services truncated (%s/%s retained)", InlineCapture(fmt.Sprint(retained)), InlineCapture(fmt.Sprint(fetched))))
+				} else {
+					highlights = append(highlights, "Services truncated")
+				}
+			}
+		case o.Source == "kubernetes/pods" && o.Ref.Kind == "pods" && o.Ref == inv.Target:
 			status, _ := core.ResolveJSONPointer(root, "/status")
 			summary, _ := core.ResolveJSONPointer(root, "/summary")
 			if status != nil {
@@ -383,14 +406,6 @@ func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, 
 			}
 			if u, ok := core.ResolveJSONPointer(root, "/details/unschedulable"); ok && fmt.Sprint(u) == "true" {
 				highlights = append(highlights, "cordoned")
-			}
-		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
-			if cnt, ok := core.ResolveJSONPointer(root, "/unhealthy_count"); ok {
-				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" unhealthy Pod(s)")
-			}
-		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
-			if cnt, ok := core.ResolveJSONPointer(root, "/degraded_count"); ok {
-				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" degraded Deployment(s)")
 			}
 		}
 		if len(highlights) >= 3 {
@@ -474,6 +489,31 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 		root := parsed[idx].root
 
 		switch {
+		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
+			if cnt, cc := find(o.ID, root, "/unhealthy_count"); cc != "" {
+				facts = append(facts, "Namespace Pods sample found **"+cnt+"** unhealthy/restarting Pod(s)."+cc)
+			}
+
+		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
+			if cnt, cc := find(o.ID, root, "/degraded_count"); cc != "" {
+				facts = append(facts, "Namespace Deployments sample found **"+cnt+"** degraded/progressing Deployment(s)."+cc)
+			}
+
+		case inv.Kind == "namespace" && o.Source == "kubernetes/services":
+			retained, rc := find(o.ID, root, "/retained_count")
+			fetched, fc := find(o.ID, root, "/fetched_count")
+			omitted, oc := find(o.ID, root, "/omitted_count")
+			truncatedVal, _ := core.ResolveJSONPointer(root, "/truncated")
+			if rc != "" && fc != "" {
+				line := fmt.Sprintf("Namespace Services sample retained **%s**%s of **%s**%s fetched Service(s)", retained, rc, fetched, fc)
+				if oc != "" && omitted != "0" {
+					line += fmt.Sprintf(" (%s omitted by cap%s; truncated)", omitted, oc)
+				} else if fmt.Sprint(truncatedVal) == "true" {
+					line += " (truncated; additional pages exist)"
+				}
+				facts = append(facts, line+".")
+			}
+
 		case o.Source == "kubernetes/events":
 			if summary, cited := find(o.ID, root, "/events/0/summary"); cited != "" {
 				events = append(events, "A related event reports: "+summary+"."+cited)
@@ -671,15 +711,47 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					}
 				}
 			}
+			esCovVal, _ := core.ResolveJSONPointer(root, "/endpointslices_coverage")
+			podsCovVal, _ := core.ResolveJSONPointer(root, "/pods_coverage")
+			esCov, podsCov := fmt.Sprint(esCovVal), fmt.Sprint(podsCovVal)
+			esScope, podsScope := "", ""
+			if esCov == "sampled" {
+				esScope = " (bounded sample)"
+			}
+			if podsCov == "sampled" {
+				podsScope = " (bounded sample)"
+			}
 			readyEP, rec := find(o.ID, root, "/ready_endpoints")
 			totalEP, tec := find(o.ID, root, "/total_endpoints")
+			unsetEP, uec := find(o.ID, root, "/raw_ready_unset")
 			matched, mc := find(o.ID, root, "/matched_pods")
+			readyPods, rpc := find(o.ID, root, "/ready_pods")
 			if rec != "" && tec != "" {
-				line := fmt.Sprintf("EndpointSlices report %s/%s ready endpoints%s%s", readyEP, totalEP, rec, tec)
+				line := fmt.Sprintf("EndpointSlices%s report %s/%s effectively ready distinct endpoint(s)%s%s", esScope, readyEP, totalEP, rec, tec)
+				if uec != "" && unsetEP != "0" {
+					line += fmt.Sprintf(" (including %s with unset raw ready condition%s)", unsetEP, uec)
+				}
 				if mc != "" {
-					line += fmt.Sprintf(" across %s selector-matched Pod(s)%s", matched, mc)
+					line += fmt.Sprintf(" across %s selector-matched Pod(s)%s%s", matched, podsScope, mc)
+					if rpc != "" {
+						line += fmt.Sprintf(" (%s Ready%s)", readyPods, rpc)
+					}
 				}
 				facts = append(facts, line+".")
+			} else if mc != "" {
+				line := fmt.Sprintf("Selector-matched Pods%s: %s matched%s", podsScope, matched, mc)
+				if rpc != "" {
+					line += fmt.Sprintf(", %s Ready%s", readyPods, rpc)
+				}
+				facts = append(facts, line+".")
+			}
+			if esCov == "unavailable" {
+				facts = append(facts, "EndpointSlices were unavailable; endpoint readiness and counts are unknown.")
+			}
+			if podsCov == "unavailable" {
+				facts = append(facts, "Selector-matched Pods were unavailable; Pod readiness and port declarations are unknown.")
+			} else if podsCov == "inapplicable" {
+				facts = append(facts, "Service has no Pod selector; selector-based Pod matching does not apply.")
 			}
 
 		case o.Source == "kubernetes/nodes":
@@ -710,16 +782,6 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 			summary, cited := find(o.ID, root, "/summary")
 			if cited != "" {
 				owners = append(owners, "Captured owning "+singularKind(o.Ref.Kind)+" `"+InlineCapture(o.Ref.Name)+"`: "+summary+"."+cited)
-			}
-
-		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
-			if cnt, cc := find(o.ID, root, "/unhealthy_count"); cc != "" {
-				facts = append(facts, "Namespace Pods sample found **"+cnt+"** unhealthy/restarting Pod(s)."+cc)
-			}
-
-		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
-			if cnt, cc := find(o.ID, root, "/degraded_count"); cc != "" {
-				facts = append(facts, "Namespace Deployments sample found **"+cnt+"** degraded/progressing Deployment(s)."+cc)
 			}
 		}
 	}
@@ -1000,7 +1062,7 @@ func positiveHealthSentence(inv *core.Investigation, a CaptureAssessment, citati
 		if a.EventsSampled {
 			line += " or sampled events"
 		}
-		return line + "." + citeObs(a.TargetStatusObsID)
+		return line + "; published EndpointSlice readiness reflects API state only and does not establish end-to-end network connectivity." + citeObs(a.TargetStatusObsID)
 	default:
 		return "No active failure was observed at capture time." + statusCit
 	}
