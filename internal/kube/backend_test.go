@@ -408,6 +408,16 @@ func TestPodLogsTruncationPreservesValidUTF8Boundary(t *testing.T) {
 			payload: strings.Repeat("界", logBytes),
 			want:    strings.Repeat("界", logBytes/3),
 		},
+		{
+			name:    "utf8-redaction-expansion-exceeds-byte-cap",
+			payload: strings.Repeat("界", 5329) + " password=x",
+			want:    (strings.Repeat("界", 5329) + " password=[REDACTED]")[:logBytes],
+		},
+		{
+			name:    "ascii-redaction-expansion-exceeds-byte-cap",
+			payload: strings.Repeat("pwd=x ", 2666),
+			want:    strings.Repeat("pwd=[REDACTED] ", 2666)[:logBytes],
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

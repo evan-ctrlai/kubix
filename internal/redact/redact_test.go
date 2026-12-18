@@ -449,6 +449,7 @@ func TestBoundWithFlagAndTextWithStatsIdempotency(t *testing.T) {
 		{name: "ansi-formed-unicode-fold-sig", in: "\xc5\x1b[0m\xbf" + "ig=secret", maxChars: 100, wantOut: "\u017fig=[REDACTED]", wantSpec: true},
 		{name: "real-aws-key-at-20", in: "AKIA" + "IOSFODNN7EXAMPLE", maxChars: 20, wantOut: "[REDACTED]", wantSpec: true},
 		{name: "real-aws-key-with-tail-at-20", in: "AKIA" + "IOSFODNN7EXAMPLE extra stuff", maxChars: 20, wantOut: "[TRUNCATED]", wantSpec: true},
+		{name: "signed-url-slash-before-url-creds", in: "A://0:&sig=/\"@", maxChars: -1, wantOut: "A://[REDACTED]@", wantSpec: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -493,6 +494,7 @@ func FuzzRedactTextWithStats(f *testing.F) {
 	f.Add("1234567890 password=secret1234567890     ", 32)
 	f.Add("12345678901 cookie: secret1234567890\nmore", 31)
 	f.Add("123456 password=secret trailing text", 30)
+	f.Add("A://0:&sig=/\"@", -1)
 
 	f.Fuzz(func(t *testing.T, s string, maxChars int) {
 		if maxChars < -1 {
@@ -501,9 +503,15 @@ func FuzzRedactTextWithStats(f *testing.F) {
 			maxChars = maxChars % 4097
 		}
 		out1, _ := TextWithStats(s, maxChars)
-		out2, _ := TextWithStats(out1, maxChars)
+		if maxChars >= 0 && utf8.RuneCountInString(out1) > maxChars {
+			t.Fatalf("TextWithStats(%q, %d) exceeded maxChars: %d runes in %q", s, maxChars, utf8.RuneCountInString(out1), out1)
+		}
+		out2, stats2 := TextWithStats(out1, maxChars)
 		if out2 != out1 {
 			t.Fatalf("non-idempotent TextWithStats(%q, %d): pass1=%q pass2=%q", s, maxChars, out1, out2)
+		}
+		if stats2 != (Stats{}) {
+			t.Fatalf("second pass mutated stats for TextWithStats(%q, %d): out=%q stats2=%+v", s, maxChars, out1, stats2)
 		}
 		if hasControlChar(out1) {
 			t.Fatalf("control char survived in %q (from %q)", out1, s)

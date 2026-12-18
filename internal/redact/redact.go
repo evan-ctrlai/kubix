@@ -156,11 +156,11 @@ func redactTextUnbounded(value string) (string, Stats) {
 			value = replaceSecretKeepGroup1(keyValue, value, Redacted, &stats)
 		}
 	}
-	if flags&(flagAt|flagColon) == (flagAt|flagColon) && strings.Contains(value, "://") {
-		value = replaceSecretKeepGroup1(urlCredentials, value, Redacted+"@", &stats)
-	}
 	if flags&flagEq != 0 && (flags&(flagQuerySep|flagUnicodeFold) != 0 || hasSignedURLPrefix(value)) {
 		value = replaceSecretKeepGroup1(signedURLParam, value, Redacted, &stats)
+	}
+	if flags&(flagAt|flagColon) == (flagAt|flagColon) && strings.Contains(value, "://") {
+		value = replaceSecretKeepGroup1(urlCredentials, value, Redacted+"@", &stats)
 	}
 	if flags&flagUpperJ != 0 && strings.Contains(value, "eyJ") {
 		value = replaceSecretLiteral(jwt, value, Redacted, &stats)
@@ -484,11 +484,7 @@ func stabilizeTruncatedText(redacted, candidate string, maxChars int) (string, S
 			for diff > 0 && !utf8.RuneStart(prefix[diff]) {
 				diff--
 			}
-			if diff < len(prefix) {
-				prefix = prefix[:diff]
-			} else {
-				prefix = dropLastRune(prefix)
-			}
+			prefix = prefix[:diff]
 		} else if idx := strings.LastIndexAny(prefix, ":="); idx >= 0 {
 			prefix = prefix[:idx]
 		} else {
