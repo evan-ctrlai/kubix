@@ -105,3 +105,26 @@ func TestCollectUsageErrorsAndAskDemo(t *testing.T) {
 		t.Fatalf("unexpected ask response: %+v", askResp)
 	}
 }
+
+func TestMCPRequiresExplicitContextAndServesDemoStdio(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := RunWithIO([]string{"mcp"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit 2 when --context omitted on kubix mcp, got %d (%s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "--context") {
+		t.Fatalf("expected --context guidance, got %q", stderr.String())
+	}
+
+	// End-to-end stdio JSON-RPC over --demo.
+	stdout.Reset()
+	stderr.Reset()
+	rpcIn := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
+	if code := RunWithIO([]string{"mcp", "--demo"}, strings.NewReader(rpcIn), &stdout, &stderr); code != 0 {
+		t.Fatalf("kubix mcp --demo failed: code=%d stderr=%s", code, stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"name":"kubix"`) || !strings.Contains(lines[1], `"kubix_collect_bundle"`) {
+		t.Fatalf("unexpected mcp stdio output:\n%s", stdout.String())
+	}
+}

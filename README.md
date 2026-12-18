@@ -8,8 +8,7 @@ optional local-model explanations. The point is not to automate a confident
 answer: it is to make an investigation easier to inspect, including what could
 not be learned.
 
-[Try the demo](#try-it-in-two-minutes) · [Architecture](#how-it-works) ·
-[Live validation](#what-has-been-validated) · [Usage guide](docs/usage.md)
+[Try the demo](#try-it-in-two-minutes) · [One engine, three runners](#one-engine-three-runners) · [Architecture](#how-it-works) · [MCP server](docs/mcp.md) · [Usage guide](docs/usage.md)
 
 ![Kubix synthetic demo: captured log citation beside the resource browser](docs/assets/crashloop-demo.png)
 
@@ -17,10 +16,23 @@ not be learned.
 resources and scripted responses; not a production incident or live-model result.
 The bottom-left inspector shows the exact captured log line behind a citation, beside the collapsible right-side AI drawer.*
 
+## One engine, three runners
+
+Kubix decouples its read-only collector, redactor, and citation indexer from the UI so every mode shares the exact same RBAC assumptions, payload bounds, secret scrubbing, and cited cluster state:
+
+1. **Interactive TUI (`kubix`)** — Full-width cluster explorer with responsive operator columns (`READY`, `RESTARTS`, `AGE`), universal `i` investigation across Pods, Deployments, StatefulSets, DaemonSets, Jobs, Services, and Nodes, and a collapsible right-side AI drawer (`a`).
+2. **Headless Redacted Incident Bundles (`kubix collect`)** — Single-command capture for Slack/Jira/PagerDuty handovers (`--format md`) and CI/script pipelines (`--format json`, schema `kubix.bundle/v1` with citation IDs and redaction counts):
+   ```sh
+   kubix collect --demo pod/checkout-7d9b6-x2k9p
+   kubix collect -n prod deploy/payments --format md
+   kubix collect -n prod svc/orders --format json --out bundle.json
+   kubix collect -n prod   # namespace-wide incident snapshot
+   ```
+3. **Local Read-Only MCP Server (`kubix mcp`)** — Pinned stdio MCP server for coding agents (Claude Code, Cursor, Antigravity) exposing 5 read-only, pre-redacted, cited tools instead of raw `kubectl` shell access. Requires an explicit `--context` (or `--demo`) by default so a kubeconfig switch never silently points an agent at production. See [docs/mcp.md](docs/mcp.md).
+
 ## What makes it useful
 
-- **Follow a failure, not just a prompt.** A Pod investigation collects its
-  identity, container state, owner chain, events, and current/previous logs.
+- **Follow the real failure, not just a prompt.** Universal `i` (and `kubix collect`) runs bounded sequential collectors for **Pods** (CrashLoopBackOff, OOMKilled + Node pressure, ImagePullBackOff, Pending + unbound PVCs + ResourceQuotas, StatefulSet/DaemonSet/Job owners), **Deployments / StatefulSets / DaemonSets / Jobs** (rollout conditions, `FailedCreate` ReplicaSet events, failing child Pods), **Services** (EndpointSlices + `targetPort` mismatch detection), **Nodes** (pressure, taints, evicted Pods), and **Namespaces**.
 - **Inspect the source behind an answer.** A citation opens the captured field
   or numbered log line, with timestamp, UID, query and collection limits. It does
   not silently reread a replacement Pod.
@@ -188,6 +200,6 @@ The [CI workflow](.github/workflows/ci.yml) is configured for Linux, Windows and
 macOS, with the race detector on Linux. Check the [actual run results](https://github.com/evan-ctrlai/kubix/actions)
 rather than inferring success from the workflow file.
 
-[Full controls and limits](docs/usage.md) · [Development notes](docs/development.md) ·
+[Full controls and limits](docs/usage.md) · [MCP server guide](docs/mcp.md) · [Development notes](docs/development.md) ·
 [Two-minute demo](docs/demo.md)
 

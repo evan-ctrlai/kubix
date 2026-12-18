@@ -19,6 +19,7 @@ import (
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/demo"
 	"github.com/evan-ctrlai/kubix/internal/kube"
+	"github.com/evan-ctrlai/kubix/internal/mcp"
 	"github.com/evan-ctrlai/kubix/internal/tui"
 )
 
@@ -41,7 +42,7 @@ type Options struct {
 	Args                                            []string
 	Demo, AllNamespaces, Version                    bool
 	NamespaceExplicit                               bool
-	Verbose, Quiet, NoModel                         bool
+	Verbose, Quiet, NoModel, AllowCurrentContext    bool
 	Context, Namespace, Kubeconfig, ModelURL, Model string
 	Format, OutPath, Container, Target              string
 	ModelTimeout, InvestigationTimeout              time.Duration
@@ -97,6 +98,9 @@ func Parse(args []string, output io.Writer) (Options, error) {
 	if command == "ask" {
 		flags.StringVar(&opts.Target, "target", "", "Optional target workload scope, e.g. pod/orders-web")
 		flags.BoolVar(&opts.NoModel, "no-model", false, "Disable model calls even if KUBIX_MODEL_BASE_URL is configured")
+	}
+	if command == "mcp" {
+		flags.BoolVar(&opts.AllowCurrentContext, "allow-current-context", false, "Explicitly opt in to inheriting kubeconfig current-context when --context is omitted")
 	}
 
 	flags.Usage = func() {
@@ -159,10 +163,22 @@ func Parse(args []string, output io.Writer) (Options, error) {
 			return opts, errors.New("kubix ask requires a question (e.g. kubix ask \"why is checkout restarting?\")")
 		}
 	}
+	if command == "mcp" {
+		if len(opts.Args) > 0 {
+			return opts, errors.New("kubix mcp takes no positional arguments")
+		}
+		if !opts.Demo && strings.TrimSpace(opts.Context) == "" && !opts.AllowCurrentContext {
+			return opts, errors.New("kubix mcp requires an explicit --context <name> (or --demo) to prevent silent kubeconfig context switches; pass --allow-current-context to opt in to current-context")
+		}
+	}
 	return opts, nil
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
+	return RunWithIO(args, os.Stdin, stdout, stderr)
+}
+
+func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := Parse(args, stdout)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -198,6 +214,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runCollect(ctx, opts, backend, stdout, stderr)
 	case "ask":
 		return runAsk(ctx, opts, backend, settings, stdout, stderr)
+	case "mcp":
+		srv := mcp.NewServer(backend, Version, opts.Demo, opts.InvestigationTimeout)
+		if err := srv.Serve(ctx, stdin, stdout, stderr); err != nil && ctx.Err() == nil {
+			return 1
+		}
+		return 0
 	}
 	investigator := agent.New(backend, settings, opts.Demo)
 	workspace := tui.New(ctx, backend, investigator, opts.Demo)

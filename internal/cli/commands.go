@@ -55,6 +55,11 @@ func extractSubcommand(args []string) (string, []string) {
 			rest = append(rest, args[:i]...)
 			rest = append(rest, args[i+1:]...)
 			return "ask", rest
+		case "mcp":
+			rest := make([]string, 0, len(args)-1)
+			rest = append(rest, args[:i]...)
+			rest = append(rest, args[i+1:]...)
+			return "mcp", rest
 		case "version":
 			rest := make([]string, 0, len(args)-1)
 			rest = append(rest, args[:i]...)
@@ -116,8 +121,10 @@ func printUsage(output io.Writer, command string) {
 		fmt.Fprintln(output, "Kubix collect - capture a bounded, redacted Kubernetes incident bundle\n\nUsage:\n  kubix collect [flags] [kind/name | kind name]\n\nExamples:\n  kubix collect -n prod deploy/payments\n  kubix collect -n prod pod/checkout-7d9b6-x2k9p --format json\n  kubix collect -n prod\n  kubix collect --demo pod/checkout-7d9b6-x2k9p\n\nFlags:")
 	case "ask":
 		fmt.Fprintln(output, "Kubix ask - ask one read-only question grounded in Kubernetes evidence\n\nUsage:\n  kubix ask [flags] \"<question>\"\n\nExamples:\n  kubix ask -n prod \"why is checkout-api restarting?\"\n  kubix ask --target pod/orders-web -n prod \"is this pod healthy?\"\n\nFlags:")
+	case "mcp":
+		fmt.Fprintln(output, "Kubix mcp - local, pinned, strictly read-only stdio MCP server\n\nUsage:\n  kubix mcp --context <name> [-n <ns> | -A]\n  kubix mcp --demo\n\nFlags:")
 	default:
-		fmt.Fprintln(output, "Kubix - read-only Kubernetes investigation TUI, CLI, and MCP engine\n\nUsage:\n  kubix [flags]                         Launch the interactive TUI\n  kubix collect [flags] [target]        Capture a redacted incident bundle (md/json)\n  kubix ask [flags] \"<question>\"        Ask one read-only question\n  kubix version                         Print build version\n\nFlags:")
+		fmt.Fprintln(output, "Kubix - read-only Kubernetes investigation TUI, CLI, and MCP engine\n\nUsage:\n  kubix [flags]                         Launch the interactive TUI\n  kubix collect [flags] [target]        Capture a redacted incident bundle (md/json)\n  kubix ask [flags] \"<question>\"        Ask one read-only question\n  kubix mcp --context <ctx> [flags]     Run the local read-only stdio MCP server\n  kubix version                         Print build version\n\nFlags:")
 	}
 }
 
