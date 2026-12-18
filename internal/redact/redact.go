@@ -13,6 +13,25 @@ import (
 
 const Redacted = "[REDACTED]"
 
+// Stats records integer counts of scrubbed items without storing redacted data.
+type Stats struct {
+	SecretsRedacted       int `json:"secrets_redacted"`
+	SensitiveKeysRedacted int `json:"sensitive_keys_redacted"`
+	ControlsStripped      int `json:"controls_stripped"`
+	Truncations           int `json:"truncations"`
+}
+
+func (s *Stats) Add(other Stats) {
+	s.SecretsRedacted += other.SecretsRedacted
+	s.SensitiveKeysRedacted += other.SensitiveKeysRedacted
+	s.ControlsStripped += other.ControlsStripped
+	s.Truncations += other.Truncations
+}
+
+func (s Stats) Total() int {
+	return s.SecretsRedacted + s.SensitiveKeysRedacted + s.ControlsStripped + s.Truncations
+}
+
 var (
 	sensitiveKey   = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|private[-_]?key)`)
 	privateKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
@@ -20,44 +39,105 @@ var (
 	keyValue       = regexp.MustCompile(`(?i)(["']?(?:password|passwd|pwd|secret|token|authorization|credential|api[-_]?key|access[-_]?key|client[-_]?secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}\]]+)`)
 	urlCredentials = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@`)
 	jwt            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
+	awsAccessKey   = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	githubToken    = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
+	slackToken     = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	stripeKey      = regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b`)
+	googleAPIKey   = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
+	cookieHeader   = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)([^\r\n]+)`)
+	signedURLParam = regexp.MustCompile(`(?i)([?&](?:x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|sig|signature|access_token|id_token)=)([^&\s"']+)`)
 	ansi           = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07]*(?:\x07|\x1b\\\\))")
 )
 
 func Text(value string, maxChars int) string {
-	value = Sanitize(value, -1)
+	out, _ := TextWithStats(value, maxChars)
+	return out
+}
+
+func TextWithStats(value string, maxChars int) (string, Stats) {
+	var stats Stats
+	value, s := SanitizeWithStats(value, -1)
+	stats.Add(s)
 	if strings.Contains(value, "PRIVATE KEY-----") {
-		value = privateKey.ReplaceAllString(value, Redacted)
+		value = replaceSecret(privateKey, value, Redacted, &stats)
 	}
 	if containsFoldASCII(value, "bearer") || containsFoldASCII(value, "basic") {
-		value = auth.ReplaceAllString(value, "${1} "+Redacted)
+		value = replaceSecret(auth, value, "${1} "+Redacted, &stats)
+	}
+	if strings.IndexByte(value, ':') >= 0 && containsFoldASCII(value, "cookie") {
+		value = replaceSecret(cookieHeader, value, "${1}"+Redacted, &stats)
 	}
 	if (strings.IndexByte(value, ':') >= 0 || strings.IndexByte(value, '=') >= 0) && hasSensitiveKeyword(value) {
-		value = keyValue.ReplaceAllString(value, "${1}"+Redacted)
+		value = replaceSecret(keyValue, value, "${1}"+Redacted, &stats)
 	}
 	if strings.IndexByte(value, '@') >= 0 && strings.Contains(value, "://") {
-		value = urlCredentials.ReplaceAllString(value, "${1}"+Redacted+"@")
+		value = replaceSecret(urlCredentials, value, "${1}"+Redacted+"@", &stats)
+	}
+	if strings.IndexByte(value, '=') >= 0 && (strings.IndexByte(value, '?') >= 0 || strings.IndexByte(value, '&') >= 0) {
+		value = replaceSecret(signedURLParam, value, "${1}"+Redacted, &stats)
 	}
 	if strings.Contains(value, "eyJ") {
-		value = jwt.ReplaceAllString(value, Redacted)
+		value = replaceSecret(jwt, value, Redacted, &stats)
 	}
-	return bound(value, maxChars)
+	if strings.Contains(value, "AKIA") || strings.Contains(value, "ASIA") {
+		value = replaceSecret(awsAccessKey, value, Redacted, &stats)
+	}
+	if strings.Contains(value, "ghp_") || strings.Contains(value, "gho_") || strings.Contains(value, "ghu_") || strings.Contains(value, "ghs_") || strings.Contains(value, "ghr_") || strings.Contains(value, "github_pat_") {
+		value = replaceSecret(githubToken, value, Redacted, &stats)
+	}
+	if strings.Contains(value, "xox") {
+		value = replaceSecret(slackToken, value, Redacted, &stats)
+	}
+	if strings.Contains(value, "_live_") || strings.Contains(value, "_test_") {
+		value = replaceSecret(stripeKey, value, Redacted, &stats)
+	}
+	if strings.Contains(value, "AIza") {
+		value = replaceSecret(googleAPIKey, value, Redacted, &stats)
+	}
+	out, truncated := boundWithFlag(value, maxChars)
+	if truncated {
+		stats.Truncations++
+	}
+	return out, stats
+}
+
+func replaceSecret(re *regexp.Regexp, value, repl string, stats *Stats) string {
+	if matches := re.FindAllStringIndex(value, -1); len(matches) > 0 {
+		stats.SecretsRedacted += len(matches)
+		return re.ReplaceAllString(value, repl)
+	}
+	return value
 }
 
 // Sanitize removes terminal controls and bounds already-redacted display text.
 // It preserves quoting in serialized formats; raw evidence must use Text or Value.
 func Sanitize(value string, maxChars int) string {
+	out, _ := SanitizeWithStats(value, maxChars)
+	return out
+}
+
+func SanitizeWithStats(value string, maxChars int) (string, Stats) {
+	var stats Stats
 	if strings.IndexByte(value, '\x1b') >= 0 {
-		value = ansi.ReplaceAllString(value, "")
+		if matches := ansi.FindAllStringIndex(value, -1); len(matches) > 0 {
+			stats.ControlsStripped += len(matches)
+			value = ansi.ReplaceAllString(value, "")
+		}
 	}
 	if hasControlChar(value) {
 		value = strings.Map(func(r rune) rune {
 			if (r < 32 && r != '\n' && r != '\t') || (r >= 127 && r <= 159) {
+				stats.ControlsStripped++
 				return -1
 			}
 			return r
 		}, value)
 	}
-	return bound(value, maxChars)
+	out, truncated := boundWithFlag(value, maxChars)
+	if truncated {
+		stats.Truncations++
+	}
+	return out, stats
 }
 
 func hasControlChar(s string) bool {
@@ -125,45 +205,55 @@ func containsFoldASCII(s, lower string) bool {
 	return false
 }
 
-func bound(value string, maxChars int) string {
+func boundWithFlag(value string, maxChars int) (string, bool) {
 	if maxChars < 0 || len(value) <= maxChars {
-		return value
+		return value, false
 	}
 	count := 0
 	for i := range value {
 		if count == maxChars {
-			return value[:i] + "\n[TRUNCATED]"
+			return value[:i] + "\n[TRUNCATED]", true
 		}
 		count++
 	}
-	return value
+	return value, false
 }
 
 func Value(value any, maxChars int) any {
-	if out, ok := walkDirect(value, maxChars, 0); ok {
-		return out
+	out, _ := ValueWithStats(value, maxChars)
+	return out
+}
+
+func ValueWithStats(value any, maxChars int) (any, Stats) {
+	var directStats Stats
+	if out, ok := walkDirect(value, maxChars, 0, &directStats); ok {
+		return out, directStats
 	}
 	// Normalize typed Kubernetes structs/slices without retaining mutable aliases.
 	data, err := json.Marshal(value)
 	if err != nil {
-		return Text(fmt.Sprint(value), maxChars)
+		return TextWithStats(fmt.Sprint(value), maxChars)
 	}
 	var normalized any
 	if json.Unmarshal(data, &normalized) != nil {
-		return nil
+		return nil, Stats{}
 	}
-	return walk(normalized, maxChars, 0)
+	var stats Stats
+	return walk(normalized, maxChars, 0, &stats), stats
 }
 
-func walkDirect(value any, maxChars, depth int) (any, bool) {
+func walkDirect(value any, maxChars, depth int, stats *Stats) (any, bool) {
 	if depth >= 12 {
+		stats.Truncations++
 		return "[MAX_DEPTH]", true
 	}
 	switch v := value.(type) {
 	case nil, bool:
 		return v, true
 	case string:
-		return Text(v, maxChars), true
+		out, s := TextWithStats(v, maxChars)
+		stats.Add(s)
+		return out, true
 	case float64:
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return nil, false
@@ -194,18 +284,22 @@ func walkDirect(value any, maxChars, depth int) (any, bool) {
 		if len(v) <= 100 {
 			result := make(map[string]any, len(v))
 			for k, item := range v {
+				rk, ks := TextWithStats(k, 200)
+				stats.Add(ks)
 				if isSensitiveKey(k) {
-					result[Text(k, 200)] = Redacted
+					stats.SensitiveKeysRedacted++
+					result[rk] = Redacted
 					continue
 				}
-				child, ok := walkDirect(item, maxChars, depth+1)
+				child, ok := walkDirect(item, maxChars, depth+1, stats)
 				if !ok {
 					return nil, false
 				}
-				result[Text(k, 200)] = child
+				result[rk] = child
 			}
 			return result, true
 		}
+		stats.Truncations++
 		keys := make([]string, 0, len(v))
 		for k := range v {
 			keys = append(keys, k)
@@ -214,15 +308,18 @@ func walkDirect(value any, maxChars, depth int) (any, bool) {
 		keys = keys[:100]
 		result := make(map[string]any, len(keys))
 		for _, k := range keys {
+			rk, ks := TextWithStats(k, 200)
+			stats.Add(ks)
 			if isSensitiveKey(k) {
-				result[Text(k, 200)] = Redacted
+				stats.SensitiveKeysRedacted++
+				result[rk] = Redacted
 				continue
 			}
-			child, ok := walkDirect(v[k], maxChars, depth+1)
+			child, ok := walkDirect(v[k], maxChars, depth+1, stats)
 			if !ok {
 				return nil, false
 			}
-			result[Text(k, 200)] = child
+			result[rk] = child
 		}
 		return result, true
 	case []any:
@@ -232,10 +329,11 @@ func walkDirect(value any, maxChars, depth int) (any, bool) {
 		n := len(v)
 		if n > 100 {
 			n = 100
+			stats.Truncations++
 		}
 		result := make([]any, n)
 		for i := 0; i < n; i++ {
-			child, ok := walkDirect(v[i], maxChars, depth+1)
+			child, ok := walkDirect(v[i], maxChars, depth+1, stats)
 			if !ok {
 				return nil, false
 			}
@@ -251,8 +349,9 @@ func isSensitiveKey(k string) bool {
 	return hasSensitiveKeyword(k) && sensitiveKey.MatchString(k)
 }
 
-func walk(value any, maxChars, depth int) any {
+func walk(value any, maxChars, depth int, stats *Stats) any {
 	if depth >= 12 {
+		stats.Truncations++
 		return "[MAX_DEPTH]"
 	}
 	switch v := value.(type) {
@@ -260,14 +359,18 @@ func walk(value any, maxChars, depth int) any {
 		if len(v) <= 100 {
 			result := make(map[string]any, len(v))
 			for k, item := range v {
+				rk, ks := TextWithStats(k, 200)
+				stats.Add(ks)
 				if isSensitiveKey(k) {
-					result[Text(k, 200)] = Redacted
+					stats.SensitiveKeysRedacted++
+					result[rk] = Redacted
 				} else {
-					result[Text(k, 200)] = walk(item, maxChars, depth+1)
+					result[rk] = walk(item, maxChars, depth+1, stats)
 				}
 			}
 			return result
 		}
+		stats.Truncations++
 		keys := make([]string, 0, len(v))
 		for k := range v {
 			keys = append(keys, k)
@@ -276,24 +379,30 @@ func walk(value any, maxChars, depth int) any {
 		keys = keys[:100]
 		result := make(map[string]any, len(keys))
 		for _, k := range keys {
+			rk, ks := TextWithStats(k, 200)
+			stats.Add(ks)
 			if isSensitiveKey(k) {
-				result[Text(k, 200)] = Redacted
+				stats.SensitiveKeysRedacted++
+				result[rk] = Redacted
 			} else {
-				result[Text(k, 200)] = walk(v[k], maxChars, depth+1)
+				result[rk] = walk(v[k], maxChars, depth+1, stats)
 			}
 		}
 		return result
 	case []any:
 		if len(v) > 100 {
 			v = v[:100]
+			stats.Truncations++
 		}
 		result := make([]any, len(v))
 		for i, item := range v {
-			result[i] = walk(item, maxChars, depth+1)
+			result[i] = walk(item, maxChars, depth+1, stats)
 		}
 		return result
 	case string:
-		return Text(v, maxChars)
+		out, s := TextWithStats(v, maxChars)
+		stats.Add(s)
+		return out
 	default:
 		return v
 	}

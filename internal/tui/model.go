@@ -27,7 +27,7 @@ const (
 	conversationPane
 )
 
-var resourceKinds = []string{"pods", "deployments", "services", "endpointslices", "events", "nodes", "discovered"}
+var resourceKinds = []string{"pods", "deployments", "statefulsets", "daemonsets", "jobs", "services", "endpointslices", "events", "nodes", "discovered"}
 
 type turn struct {
 	question, answer string

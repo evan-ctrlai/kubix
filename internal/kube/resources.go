@@ -7,6 +7,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -146,13 +147,75 @@ func podResource(pod *corev1.Pod) core.Resource {
 			"controller": item.Controller != nil && *item.Controller})
 	}
 	labels, labelsTruncated := podLabels(pod.Labels)
-	return finish(resourceRef("pods", pod.ObjectMeta), status, summary, map[string]any{
+	details := map[string]any{
 		"created_at": timestamp(pod.CreationTimestamp), "generation": pod.Generation,
 		"phase": string(pod.Status.Phase), "reason": pod.Status.Reason, "message": pod.Status.Message,
 		"node_name": pod.Spec.NodeName, "restart_policy": string(pod.Spec.RestartPolicy),
 		"labels": labels, "labels_truncated": labelsTruncated,
 		"containers": containerDetails(pod.Spec, pod.Status), "conditions": conditions, "owners": owners,
-	})
+	}
+	if pod.Spec.ServiceAccountName != "" {
+		details["service_account"] = pod.Spec.ServiceAccountName
+	}
+	if pod.Spec.PriorityClassName != "" {
+		details["priority_class"] = pod.Spec.PriorityClassName
+	}
+	if len(pod.Spec.NodeSelector) > 0 {
+		ns := make(map[string]any, min(len(pod.Spec.NodeSelector), 20))
+		keys := make([]string, 0, len(pod.Spec.NodeSelector))
+		for k := range pod.Spec.NodeSelector {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys[:min(len(keys), 20)] {
+			ns[k] = pod.Spec.NodeSelector[k]
+		}
+		details["node_selector"] = ns
+	}
+	if len(pod.Spec.Tolerations) > 0 {
+		tols := make([]any, 0, min(len(pod.Spec.Tolerations), 20))
+		for _, t := range pod.Spec.Tolerations[:min(len(pod.Spec.Tolerations), 20)] {
+			tols = append(tols, map[string]any{
+				"key": t.Key, "operator": string(t.Operator), "value": t.Value, "effect": string(t.Effect),
+			})
+		}
+		details["tolerations"] = tols
+	}
+	if pvcs := podPVCRefs(pod.Spec.Volumes); len(pvcs) > 0 {
+		details["pvc_refs"] = pvcs
+	}
+	if len(pod.Spec.ImagePullSecrets) > 0 {
+		pullRefs := make([]any, 0, min(len(pod.Spec.ImagePullSecrets), 10))
+		for _, ref := range pod.Spec.ImagePullSecrets[:min(len(pod.Spec.ImagePullSecrets), 10)] {
+			if ref.Name != "" {
+				pullRefs = append(pullRefs, ref.Name)
+			}
+		}
+		if len(pullRefs) > 0 {
+			details["image_pull_refs"] = pullRefs
+		}
+	}
+	return finish(resourceRef("pods", pod.ObjectMeta), status, summary, details)
+}
+
+func podPVCRefs(volumes []corev1.Volume) []any {
+	seen := map[string]bool{}
+	refs := []any{}
+	for _, v := range volumes {
+		if v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName == "" {
+			continue
+		}
+		name := v.PersistentVolumeClaim.ClaimName
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		refs = append(refs, name)
+		if len(refs) == 20 {
+			break
+		}
+	}
+	return refs
 }
 
 const maxPodLabels = 50
@@ -368,4 +431,167 @@ func nodeResource(node *corev1.Node) core.Resource {
 	return finish(ref, status, summary, map[string]any{"created_at": timestamp(node.CreationTimestamp),
 		"conditions": conditions, "unschedulable": node.Spec.Unschedulable, "capacity": capacity,
 		"allocatable": allocatable, "taints": taints, "kubelet_version": node.Status.NodeInfo.KubeletVersion})
+}
+
+func statefulSetResource(sts *appsv1.StatefulSet) core.Resource {
+	desired := int32(1)
+	if sts.Spec.Replicas != nil {
+		desired = *sts.Spec.Replicas
+	}
+	status := "Progressing"
+	if desired == 0 {
+		status = "ScaledToZero"
+	} else if sts.Status.ReadyReplicas >= desired && sts.Status.ObservedGeneration >= sts.Generation {
+		status = "Ready"
+	}
+	conditions := []any{}
+	for _, item := range sts.Status.Conditions[:min(len(sts.Status.Conditions), 20)] {
+		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
+			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
+	}
+	vcts := []any{}
+	for _, claim := range sts.Spec.VolumeClaimTemplates[:min(len(sts.Spec.VolumeClaimTemplates), 10)] {
+		vcts = append(vcts, claim.Name)
+	}
+	details := map[string]any{
+		"created_at": timestamp(sts.CreationTimestamp), "generation": sts.Generation,
+		"observed_generation": sts.Status.ObservedGeneration,
+		"desired_replicas":    desired, "ready_replicas": sts.Status.ReadyReplicas,
+		"current_replicas": sts.Status.CurrentReplicas, "updated_replicas": sts.Status.UpdatedReplicas,
+		"service_name": sts.Spec.ServiceName, "update_strategy": string(sts.Spec.UpdateStrategy.Type),
+		"conditions": conditions, "containers": containerDetails(sts.Spec.Template.Spec, corev1.PodStatus{}),
+	}
+	if len(vcts) > 0 {
+		details["volume_claim_templates"] = vcts
+	}
+	return finish(resourceRef("statefulsets", sts.ObjectMeta), status,
+		fmt.Sprintf("Ready %d/%d | updated %d", sts.Status.ReadyReplicas, desired, sts.Status.UpdatedReplicas), details)
+}
+
+func daemonSetResource(ds *appsv1.DaemonSet) core.Resource {
+	desired := ds.Status.DesiredNumberScheduled
+	ready := ds.Status.NumberReady
+	status := "Progressing"
+	if desired == 0 {
+		status = "ScaledToZero"
+	} else if ready >= desired && ds.Status.NumberUnavailable == 0 && ds.Status.ObservedGeneration >= ds.Generation {
+		status = "Ready"
+	} else if ds.Status.NumberUnavailable > 0 {
+		status = "Degraded"
+	}
+	conditions := []any{}
+	for _, item := range ds.Status.Conditions[:min(len(ds.Status.Conditions), 20)] {
+		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
+			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
+	}
+	return finish(resourceRef("daemonsets", ds.ObjectMeta), status,
+		fmt.Sprintf("Ready %d/%d | unavailable %d", ready, desired, ds.Status.NumberUnavailable),
+		map[string]any{
+			"created_at": timestamp(ds.CreationTimestamp), "generation": ds.Generation,
+			"observed_generation": ds.Status.ObservedGeneration,
+			"desired_replicas":    desired, "ready_replicas": ready,
+			"current_scheduled": ds.Status.CurrentNumberScheduled, "updated_scheduled": ds.Status.UpdatedNumberScheduled,
+			"misscheduled": ds.Status.NumberMisscheduled, "unavailable": ds.Status.NumberUnavailable,
+			"conditions": conditions, "containers": containerDetails(ds.Spec.Template.Spec, corev1.PodStatus{}),
+		})
+}
+
+func jobResource(job *batchv1.Job) core.Resource {
+	completions := int32(1)
+	if job.Spec.Completions != nil {
+		completions = *job.Spec.Completions
+	}
+	status := "Running"
+	conditions := []any{}
+	for _, item := range job.Status.Conditions[:min(len(job.Status.Conditions), 20)] {
+		if item.Type == batchv1.JobComplete && item.Status == corev1.ConditionTrue {
+			status = "Complete"
+		}
+		if item.Type == batchv1.JobFailed && item.Status == corev1.ConditionTrue {
+			status = "Failed"
+		}
+		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
+			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
+	}
+	if status == "Running" && job.Status.Active == 0 && job.Status.Succeeded >= completions && completions > 0 {
+		status = "Complete"
+	} else if status == "Running" && job.Status.Active == 0 && job.Status.Failed > 0 {
+		status = "Failed"
+	}
+	owners := []any{}
+	for _, owner := range job.OwnerReferences[:min(len(job.OwnerReferences), 10)] {
+		owners = append(owners, map[string]any{"kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID),
+			"controller": owner.Controller != nil && *owner.Controller})
+	}
+	details := map[string]any{
+		"created_at": timestamp(job.CreationTimestamp), "completions": completions,
+		"active": job.Status.Active, "succeeded": job.Status.Succeeded, "failed": job.Status.Failed,
+		"conditions": conditions, "owners": owners,
+		"containers": containerDetails(job.Spec.Template.Spec, corev1.PodStatus{}),
+	}
+	if job.Spec.BackoffLimit != nil {
+		details["backoff_limit"] = *job.Spec.BackoffLimit
+	}
+	return finish(resourceRef("jobs", job.ObjectMeta), status,
+		fmt.Sprintf("Succeeded %d/%d | active %d | failed %d", job.Status.Succeeded, completions, job.Status.Active, job.Status.Failed), details)
+}
+
+func cronJobResource(cj *batchv1.CronJob) core.Resource {
+	status := "Active"
+	if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
+		status = "Suspended"
+	}
+	details := map[string]any{
+		"created_at": timestamp(cj.CreationTimestamp), "schedule": cj.Spec.Schedule,
+		"concurrency_policy": string(cj.Spec.ConcurrencyPolicy),
+		"active_jobs":        len(cj.Status.Active),
+	}
+	if cj.Status.LastScheduleTime != nil {
+		details["last_schedule_time"] = timestamp(*cj.Status.LastScheduleTime)
+	}
+	if cj.Status.LastSuccessfulTime != nil {
+		details["last_successful_time"] = timestamp(*cj.Status.LastSuccessfulTime)
+	}
+	return finish(resourceRef("cronjobs", cj.ObjectMeta), status,
+		fmt.Sprintf("Schedule %s | active %d", cj.Spec.Schedule, len(cj.Status.Active)), details)
+}
+
+func pvcResource(pvc *corev1.PersistentVolumeClaim) core.Resource {
+	status := string(pvc.Status.Phase)
+	if status == "" {
+		status = "Unknown"
+	}
+	storageClass := ""
+	if pvc.Spec.StorageClassName != nil {
+		storageClass = *pvc.Spec.StorageClassName
+	}
+	requested := ""
+	if q, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
+		requested = q.String()
+	}
+	capacity := ""
+	if q, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok {
+		capacity = q.String()
+	}
+	accessModes := make([]any, 0, len(pvc.Spec.AccessModes))
+	for _, m := range pvc.Spec.AccessModes {
+		accessModes = append(accessModes, string(m))
+	}
+	summary := fmt.Sprintf("Phase %s | requested %s", status, requested)
+	if storageClass != "" {
+		summary += " | class " + storageClass
+	}
+	return finish(resourceRef("persistentvolumeclaims", pvc.ObjectMeta), status, summary, map[string]any{
+		"created_at": timestamp(pvc.CreationTimestamp), "phase": status,
+		"volume_name": pvc.Spec.VolumeName, "storage_class": storageClass,
+		"requested_storage": requested, "capacity": capacity, "access_modes": accessModes,
+	})
+}
+
+func resourceQuotaResource(quota *corev1.ResourceQuota) core.Resource {
+	hard := resourceQuantities(quota.Status.Hard)
+	used := resourceQuantities(quota.Status.Used)
+	return finish(resourceRef("resourcequotas", quota.ObjectMeta), "Observed",
+		fmt.Sprintf("%d quota keys", len(hard)),
+		map[string]any{"created_at": timestamp(quota.CreationTimestamp), "hard": hard, "used": used})
 }

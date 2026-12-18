@@ -39,6 +39,26 @@ type EvidenceCitation struct {
 	LineEnd       int    `json:"line_end,omitempty"`
 }
 
+// RedactionStats records integer counts of scrubbed items during capture.
+// It never records or exposes redacted values.
+type RedactionStats struct {
+	SecretsRedacted       int `json:"secrets_redacted"`
+	SensitiveKeysRedacted int `json:"sensitive_keys_redacted"`
+	ControlsStripped      int `json:"controls_stripped"`
+	Truncations           int `json:"truncations"`
+}
+
+func (r *RedactionStats) Add(other RedactionStats) {
+	r.SecretsRedacted += other.SecretsRedacted
+	r.SensitiveKeysRedacted += other.SensitiveKeysRedacted
+	r.ControlsStripped += other.ControlsStripped
+	r.Truncations += other.Truncations
+}
+
+func (r RedactionStats) Total() int {
+	return r.SecretsRedacted + r.SensitiveKeysRedacted + r.ControlsStripped + r.Truncations
+}
+
 type Investigation struct {
 	ID           string             `json:"id"`
 	Kind         string             `json:"kind"`
@@ -51,6 +71,7 @@ type Investigation struct {
 	Observations []Observation      `json:"observations"`
 	Citations    []EvidenceCitation `json:"citations"`
 	Limitations  []string           `json:"limitations,omitempty"`
+	Redactions   RedactionStats     `json:"redactions"`
 }
 
 // CrashLoopCollector is an optional, narrowly scoped read-only capability.
@@ -59,19 +80,42 @@ type CrashLoopCollector interface {
 	CollectCrashLoop(ctx context.Context, target ResourceRef, container string, onEvent func(string)) *Investigation
 }
 
+// ResourceCollector captures bounded, sequential read-only evidence for any
+// supported target resource (pods, deployments, statefulsets, daemonsets, jobs,
+// services, nodes) or namespace snapshot (target.Kind == "namespace").
+type ResourceCollector interface {
+	CollectInvestigation(ctx context.Context, target ResourceRef, container string, onEvent func(string)) *Investigation
+}
+
 // CrashLoopInvestigator lets the terminal pass an explicit container choice
 // without encoding tool arguments in the user's natural-language question.
 type CrashLoopInvestigator interface {
 	InvestigateCrashLoop(ctx context.Context, target ResourceRef, container string, onEvent func(string)) Answer
 }
 
+// ResourceInvestigator runs a bounded captured-evidence investigation for any
+// supported resource target.
+type ResourceInvestigator interface {
+	Investigate(ctx context.Context, target ResourceRef, container string, onEvent func(string)) Answer
+}
+
 var investigationSequence atomic.Uint64
 
 func NewInvestigation(contextName, namespace string, target ResourceRef) *Investigation {
+	return NewKindInvestigation("crashloop", contextName, namespace, target)
+}
+
+// NewKindInvestigation constructs an investigation with an explicit kind such
+// as "pod", "deployment", "statefulset", "daemonset", "job", "service",
+// "node", or "namespace".
+func NewKindInvestigation(kind, contextName, namespace string, target ResourceRef) *Investigation {
+	if kind == "" {
+		kind = "crashloop"
+	}
 	now := time.Now().UTC()
 	return &Investigation{
-		ID:   fmt.Sprintf("crashloop-%d-%d", now.UnixNano(), investigationSequence.Add(1)),
-		Kind: "crashloop", Context: contextName, Namespace: namespace, Target: target, StartedAt: now,
+		ID:   fmt.Sprintf("%s-%d-%d", kind, now.UnixNano(), investigationSequence.Add(1)),
+		Kind: kind, Context: contextName, Namespace: namespace, Target: target, StartedAt: now,
 	}
 }
 
