@@ -135,6 +135,26 @@ func TestToolJSONTruncatesOnUTF8Boundary(t *testing.T) {
 	}
 }
 
+func TestToolsListResultIsImmutable(t *testing.T) {
+	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second)
+	req := rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "tools/list"}
+	first := srv.handleRequest(context.Background(), req)
+	raw, ok := first.Result.(json.RawMessage)
+	if !ok || len(raw) == 0 {
+		t.Fatalf("expected json.RawMessage tools/list result, got %T", first.Result)
+	}
+	original := string(raw)
+	// Mutate the returned buffer in place and confirm the cached catalog is unaffected.
+	for i := range raw {
+		raw[i] = 'X'
+	}
+	second := srv.handleRequest(context.Background(), req)
+	secondRaw, ok := second.Result.(json.RawMessage)
+	if !ok || string(secondRaw) != original {
+		t.Fatalf("tools/list cache was mutated by caller: got %q", string(secondRaw))
+	}
+}
+
 func BenchmarkMCPCollectBundleAndReadCitation(b *testing.B) {
 	srv := NewServer(demo.New(), "0.3.0-dev", true, 30*time.Second)
 	listReq := rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "tools/list"}

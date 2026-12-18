@@ -201,7 +201,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": toolCatalog()},
+			Result:  toolsListResult(),
 		}
 
 	case "tools/call":

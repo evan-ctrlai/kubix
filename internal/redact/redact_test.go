@@ -166,6 +166,114 @@ func TestC1ControlAndContainsFoldASCIINonLetter(t *testing.T) {
 	}
 }
 
+func TestTextFlagTableExhaustiveBoundaries(t *testing.T) {
+	for b := 0; b < 256; b++ {
+		flags := textFlagTable[b]
+		wantCtrl := (b < 32 && b != '\n' && b != '\t') || b == 127
+		if gotCtrl := flags&flagCtrl != 0; gotCtrl != wantCtrl {
+			t.Fatalf("byte 0x%02x flagCtrl = %v, want %v", b, gotCtrl, wantCtrl)
+		}
+		wantEsc := b == '\x1b'
+		if gotEsc := flags&flagEsc != 0; gotEsc != wantEsc {
+			t.Fatalf("byte 0x%02x flagEsc = %v, want %v", b, gotEsc, wantEsc)
+		}
+		if b >= 0x80 && flags != 0 {
+			t.Fatalf("non-ASCII byte 0x%02x unexpectedly set table flags %#x", b, flags)
+		}
+	}
+
+	// Verify exact ASCII & UTF-8 C1 control boundaries (U+007E..U+00C0) plus truncated 0xC2.
+	cases := []struct {
+		name     string
+		in       string
+		wantOut  string
+		wantCtrl bool
+		stripped int
+	}{
+		{name: "tilde-preserved", in: "a~b", wantOut: "a~b", wantCtrl: false, stripped: 0},
+		{name: "tab-newline-preserved", in: "a\tb\nc", wantOut: "a\tb\nc", wantCtrl: false, stripped: 0},
+		{name: "cr-stripped", in: "a\rb", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "nul-stripped", in: "a\x00b", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "del-0x7f-stripped", in: "a\x7fb", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "c1-first-u0080-stripped", in: "a\u0080b", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "c1-nel-u0085-stripped", in: "a\u0085b", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "c1-last-u009f-stripped", in: "a\u009fb", wantOut: "ab", wantCtrl: true, stripped: 1},
+		{name: "nbsp-u00a0-preserved", in: "a\u00a0b", wantOut: "a\u00a0b", wantCtrl: false, stripped: 0},
+		{name: "middot-u00b7-preserved", in: "a·b", wantOut: "a·b", wantCtrl: false, stripped: 0},
+		{name: "latin-u00c0-preserved", in: "a\u00c0b", wantOut: "a\u00c0b", wantCtrl: false, stripped: 0},
+		{name: "truncated-0xc2-safe", in: "abc\xc2", wantOut: "abc\xc2", wantCtrl: false, stripped: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scanTextFlags(tc.in)&flagCtrl != 0; got != tc.wantCtrl {
+				t.Fatalf("scanTextFlags(%q) flagCtrl = %v, want %v", tc.in, got, tc.wantCtrl)
+			}
+			if got := hasControlChar(tc.in); got != tc.wantCtrl {
+				t.Fatalf("hasControlChar(%q) = %v, want %v", tc.in, got, tc.wantCtrl)
+			}
+			out, st := TextWithStats(tc.in, 100)
+			if out != tc.wantOut || st.ControlsStripped != tc.stripped {
+				t.Fatalf("TextWithStats(%q) = (%q, %+v), want (%q, stripped=%d)", tc.in, out, st, tc.wantOut, tc.stripped)
+			}
+		})
+	}
+
+	// ANSI escape preceding start-of-string signed URL param must still scrub the value.
+	out, st := TextWithStats("\x1b[31msig=deadbeef1234", 100)
+	if out != "sig=[REDACTED]" || st.ControlsStripped != 1 || st.SecretsRedacted != 1 {
+		t.Fatalf("ANSI + leading sig= redaction failed: %q %+v", out, st)
+	}
+}
+
+func TestContainsFoldASCIIAndKeywordPunctuationBoundaries(t *testing.T) {
+	// ASCII punctuation pairs separated by exactly 32 ('a'-'A') must never fold into each other.
+	nonFoldingPairs := [][2]string{
+		{"@", "`"},
+		{"[", "{"},
+		{"\\", "|"},
+		{"]", "}"},
+		{"^", "~"},
+		{"?", "_"},
+	}
+	for _, pair := range nonFoldingPairs {
+		a, b := pair[0], pair[1]
+		if containsFoldASCII(a+"x", b+"x") || containsFoldASCII(b+"x", a+"x") {
+			t.Fatalf("containsFoldASCII falsely folded punctuation at offset 0: %q vs %q", a, b)
+		}
+		if containsFoldASCII("p"+a+"x", "p"+b+"x") || containsFoldASCII("p"+b+"x", "p"+a+"x") {
+			t.Fatalf("containsFoldASCII falsely folded punctuation at offset >0: %q vs %q", a, b)
+		}
+		if hasFoldAt(a+"x", 0, b+"x") || hasFoldAt(b+"x", 0, a+"x") {
+			t.Fatalf("hasFoldAt falsely folded punctuation: %q vs %q", a, b)
+		}
+	}
+
+	// Basic edge cases for containsFoldASCII.
+	if !containsFoldASCII("anything", "") || containsFoldASCII("ab", "abc") {
+		t.Fatal("containsFoldASCII length edge case failed")
+	}
+	if !containsFoldASCII("xxBeArEryy", "bearer") || !containsFoldASCII("BaSiC", "basic") {
+		t.Fatal("containsFoldASCII missed mixed-case ASCII match")
+	}
+
+	// scanSensitiveKeywords boundaries: true positives and near-miss lookalikes.
+	for _, yes := range []string{"PASS", "pwd", "MySecret", "xToken", "AUTH", "Creds", "api_Key", "Set-Cookie"} {
+		kw, ck := scanSensitiveKeywords(yes)
+		if !kw {
+			t.Fatalf("scanSensitiveKeywords(%q) missed keyword", yes)
+		}
+		if (yes == "Set-Cookie") != ck {
+			t.Fatalf("scanSensitiveKeywords(%q) cookie=%v", yes, ck)
+		}
+	}
+	for _, no := range []string{"pas", "pw", "secre", "toke", "aut", "cre", "ke", "cooki", "status=200"} {
+		kw, ck := scanSensitiveKeywords(no)
+		if kw || ck {
+			t.Fatalf("scanSensitiveKeywords(%q) false positive: kw=%v ck=%v", no, kw, ck)
+		}
+	}
+}
+
 func BenchmarkRedactTextSecrets(b *testing.B) {
 	sample := "\x1b[31mERROR\x1b[0m db connect failed password=\"super secret\" token=abc123 Authorization: Bearer aaa.bbb.ccc uri=postgresql://alice:pass@db:5432/app jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJldmFuIn0.signature"
 	b.ReportAllocs()
