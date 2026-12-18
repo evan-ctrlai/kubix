@@ -643,10 +643,18 @@ func TestGoldenBundleAndMarkdownSnapshots(t *testing.T) {
 			if b.SchemaVersion != bundle.SchemaVersion {
 				t.Fatalf("schema_version = %q, want %q", b.SchemaVersion, bundle.SchemaVersion)
 			}
-			// Every citation must resolve deterministically.
+			// Every citation must resolve deterministically and match supported source semantics.
 			for _, cit := range b.Investigation.Citations {
-				if _, _, ok := b.Investigation.ResolveCitation(cit.ID); !ok {
+				obs, _, ok := b.Investigation.ResolveCitation(cit.ID)
+				if !ok {
 					t.Fatalf("unresolved citation %s in scenario %s", cit.ID, sc.name)
+				}
+				if obs.Source != "kubernetes/pods" && strings.HasPrefix(cit.JSONPointer, "/details/containers/") {
+					for _, runtimeSuffix := range []string{"/ready", "/restart_count", "/state", "/last_state"} {
+						if strings.Contains(cit.JSONPointer, runtimeSuffix) {
+							t.Fatalf("unsupported container runtime citation %s on %s pointer %s in scenario %s", cit.ID, obs.Source, cit.JSONPointer, sc.name)
+						}
+					}
 				}
 			}
 
@@ -656,6 +664,16 @@ func TestGoldenBundleAndMarkdownSnapshots(t *testing.T) {
 			}
 			gotJSON := string(rawJSON) + "\n"
 			gotMD := bundle.RenderMarkdown(b, false)
+
+			// Every [E#] reference in summary and rendered Markdown must resolve.
+			refRe := regexp.MustCompile(`\[(E\d+)\]`)
+			for _, text := range []string{b.SummaryMarkdown, gotMD} {
+				for _, match := range refRe.FindAllStringSubmatch(text, -1) {
+					if _, _, ok := b.Investigation.ResolveCitation(match[1]); !ok {
+						t.Fatalf("rendered markdown references unresolved citation [%s] in scenario %s", match[1], sc.name)
+					}
+				}
+			}
 
 			if !utf8.ValidString(gotJSON) || !utf8.ValidString(gotMD) {
 				t.Fatalf("golden output for %s is not valid UTF-8", sc.name)

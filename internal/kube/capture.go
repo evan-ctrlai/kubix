@@ -161,7 +161,7 @@ func (c *captureSession) gap(title, source string, ref core.ResourceRef, query, 
 func (c *captureSession) changed(observation core.Observation, expectedUID, observedUID, message string) {
 	observation.State = "changed"
 	observation.Errors = []string{message}
-	observation.Payload = c.json(map[string]any{"expected_uid": expectedUID, "observed_uid": observedUID}, &observation)
+	observation.Payload = c.json(map[string]any{"expected_uid": expectedUID, "observed_uid": observedUID, "replaced": true}, &observation)
 	c.add(observation)
 }
 

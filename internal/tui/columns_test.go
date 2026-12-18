@@ -87,6 +87,37 @@ func TestOperatorColumnFormatting(t *testing.T) {
 		t.Fatalf("job ready=%q want 1/2", got)
 	}
 
+	// Partial and missing container statuses must be omitted or explicitly labeled.
+	pendingPod := core.Resource{
+		Ref: core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "pending"},
+		Details: map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app", "kind": "regular", "image": "app:1"},
+			},
+		},
+	}
+	if got := formatReady(pendingPod); got != "—" {
+		t.Fatalf("pending pod ready=%q want —", got)
+	}
+	if got := formatRestarts(pendingPod); got != "—" {
+		t.Fatalf("pending pod restarts=%q want —", got)
+	}
+	partialPod := core.Resource{
+		Ref: core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "partial"},
+		Details: map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app", "kind": "regular", "ready": true, "restart_count": 2},
+				map[string]any{"name": "sidecar", "kind": "regular", "image": "sidecar:1"},
+			},
+		},
+	}
+	if got := formatReady(partialPod); got != "1/1*" {
+		t.Fatalf("partial pod ready=%q want 1/1*", got)
+	}
+	if got := formatRestarts(partialPod); got != "2+" {
+		t.Fatalf("partial pod restarts=%q want 2+", got)
+	}
+
 	// Verify responsive column widths never exceed the available table width.
 	for _, width := range []int{40, 63, 81, 82, 90, 104, 138, 180} {
 		specs := resourceColumns(width)

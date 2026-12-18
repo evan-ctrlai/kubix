@@ -1,14 +1,15 @@
 **Kubix Incident Bundle** · `deployments/payments-api in payments` · ctx `prod-us` · `2026-12-17T12:00:08Z` · `0 redacted`
-**Top findings:** Progressing (Ready 2/2 | updated 1)
-`deployment-golden-stalled-rollout` · 7 sources · 21 citations
+**Top findings:** Progressing (Ready 2/2 | updated 1) · 1 unhealthy/restarting child Pod(s)
+`deployment-golden-stalled-rollout` · 7 sources · 23 citations
 
 **Deployment investigation · payments-api**
 
 **Captured observations**
 - At capture, Deployment `payments-api` was **Progressing** (Ready 2/2 | updated 1). [E8] [E9]
+- Sampled child Pod `payments-api-rev4-surge1` was **ImagePullBackOff** (Ready 0/1 | restarts 0 | node worker-02). [E21] [E22] (1 unhealthy/restarting sampled child Pod(s) [E20])
 - A related event reports: ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1. [E18]
 - A related event reports: SuccessfulCreate: Created pod: payments-api-rev4-surge1. [E19]
-- A related event reports: Failed: Failed to pull image "registry.example.internal/payments:v4.2.0": manifest unknown. [E21]
+- A related event reports: Failed: Failed to pull image "registry.example.internal/payments:v4.2.0": manifest unknown. [E23]
 
 **Gaps and limits**
 - Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.

@@ -152,7 +152,7 @@ func TestAddFocusedCitationsHandlesEmptyStateDuplicateIDsAndNilReceiver(t *testi
 	if IsHealthyCapture(dup) {
 		t.Fatal("duplicate observation ID corrupted IsHealthyCapture")
 	}
-	if top := topFindingsLineParsed(dup, parseJSONObservations(dup), false); !strings.Contains(top, "CrashLoopBackOff") {
+	if top := topFindingsLineParsed(dup, parseJSONObservations(dup), CaptureAssessment{}); !strings.Contains(top, "CrashLoopBackOff") {
 		t.Fatalf("duplicate observation ID hid pod status in top findings: %q", top)
 	}
 }

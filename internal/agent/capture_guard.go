@@ -1,10 +1,10 @@
 package agent
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
 
+	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
@@ -63,51 +63,24 @@ func mixedDiagnosticNarrative(o core.Observation) bool {
 // historical diagnosis and a separate failure. It does not compare keywords
 // across workloads, streams or unrelated normal cache messages.
 func conservativeCaptureReason(inv *core.Investigation) string {
-	mixed, missingPrevious, healthy := false, false, false
+	mixed := false
 	for _, o := range inv.Observations {
 		if o.Ref.Kind != inv.Target.Kind || o.Ref.Namespace != inv.Target.Namespace || o.Ref.Name != inv.Target.Name || o.Ref.UID != inv.Target.UID {
 			continue
 		}
 		if o.Source == "kubernetes/pods/log" {
-			if (o.State == "unavailable" || o.State == "changed") && logStream(o) == "previous" {
-				missingPrevious = true
-			}
 			mixed = mixed || mixedDiagnosticNarrative(o)
 		}
-		if o.Source != "kubernetes/pods" || o.Format != "json" || o.State != "captured" {
-			continue
-		}
-		var r core.Resource
-		if json.Unmarshal([]byte(o.Payload), &r) != nil || r.Ref != inv.Target || r.Status != "Running" {
-			continue
-		}
-		cs, ok := r.Details["containers"].([]any)
-		if !ok || len(cs) == 0 {
-			continue
-		}
-		all := true
-		for _, raw := range cs {
-			c, ok := raw.(map[string]any)
-			if !ok {
-				all = false
-				break
-			}
-			ready, rok := c["ready"].(bool)
-			count, cok := c["restart_count"].(float64)
-			if !rok || !ready || !cok || count != 0 {
-				all = false
-			}
-		}
-		healthy = healthy || all
 	}
 	if mixed {
 		return "A current-log sample contains an explicitly historical diagnostic claim alongside a separate failure message. Showing source-labelled evidence only; the application's annotations do not establish which explanation is true."
 	}
-	if healthy && missingPrevious {
+	assessment := bundle.AssessCapture(inv)
+	if inv.Target.Kind == "pods" && assessment.TargetStatus == "Running" && assessment.PodContainersAllReady && assessment.PodContainersZeroRestart && assessment.PreviousLogsUnavailable && assessment.Identity != bundle.IdentityReplaced {
 		return "The captured containers are Ready with zero restarts, but previous logs are unavailable. Earlier failure or recovery cannot be established from this capture; showing observations without a model diagnosis."
 	}
-	if isHealthyCapture(inv) {
-		return "No active failure was observed: the captured pod is Running and Ready with zero restarts and no warning events or failure logs. Showing captured observations without speculative explanations."
+	if assessment.Healthy {
+		return bundle.HealthyGuardReason(inv, assessment)
 	}
 	return ""
 }

@@ -176,6 +176,10 @@ func (b *Backend) collectStatefulSet(ctx context.Context, target core.ResourceRe
 	} else {
 		identity.ResourceVersion = final.ResourceVersion
 		identity.Payload = c.json(map[string]any{"expected_uid": sts.UID, "observed_uid": final.UID, "initial_resource_version": sts.ResourceVersion, "final_resource_version": final.ResourceVersion}, &identity)
+		if final.ResourceVersion != sts.ResourceVersion {
+			identity.State = "changed"
+			identity.Notes = append(identity.Notes, "StatefulSet state changed during collection; the initial snapshot remains preserved")
+		}
 		c.add(identity)
 	}
 	return c.caseData
@@ -228,6 +232,10 @@ func (b *Backend) collectDaemonSet(ctx context.Context, target core.ResourceRef,
 	} else {
 		identity.ResourceVersion = final.ResourceVersion
 		identity.Payload = c.json(map[string]any{"expected_uid": ds.UID, "observed_uid": final.UID, "initial_resource_version": ds.ResourceVersion, "final_resource_version": final.ResourceVersion}, &identity)
+		if final.ResourceVersion != ds.ResourceVersion {
+			identity.State = "changed"
+			identity.Notes = append(identity.Notes, "DaemonSet state changed during collection; the initial snapshot remains preserved")
+		}
 		c.add(identity)
 	}
 	return c.caseData
@@ -286,6 +294,10 @@ func (b *Backend) collectJob(ctx context.Context, target core.ResourceRef, onEve
 	} else {
 		identity.ResourceVersion = final.ResourceVersion
 		identity.Payload = c.json(map[string]any{"expected_uid": job.UID, "observed_uid": final.UID, "initial_resource_version": job.ResourceVersion, "final_resource_version": final.ResourceVersion}, &identity)
+		if final.ResourceVersion != job.ResourceVersion {
+			identity.State = "changed"
+			identity.Notes = append(identity.Notes, "Job state changed during collection; the initial snapshot remains preserved")
+		}
 		c.add(identity)
 	}
 	return c.caseData
@@ -364,19 +376,52 @@ func selectorString(sel *metav1.LabelSelector) string {
 	return parsed.String()
 }
 
+func podConditionTrue(conditions []corev1.PodCondition, condType corev1.PodConditionType) bool {
+	for _, c := range conditions {
+		if c.Type == condType {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
 func isPodHealthy(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
 	if pod.Status.Phase == corev1.PodSucceeded {
 		return true
 	}
-	if pod.Status.Phase != corev1.PodRunning || len(pod.Status.ContainerStatuses) == 0 {
+	if pod.Status.Phase != corev1.PodRunning || len(pod.Spec.Containers) == 0 {
 		return false
 	}
-	for _, cs := range pod.Status.ContainerStatuses {
-		if !cs.Ready || cs.RestartCount > 0 {
+	if !podConditionTrue(pod.Status.Conditions, corev1.PodReady) {
+		return false
+	}
+	for _, gate := range pod.Spec.ReadinessGates {
+		if !podConditionTrue(pod.Status.Conditions, gate.ConditionType) {
 			return false
 		}
 	}
+	regularStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
+	for _, cs := range pod.Status.ContainerStatuses {
+		regularStatuses[cs.Name] = cs
+	}
+	for _, c := range pod.Spec.Containers {
+		cs, ok := regularStatuses[c.Name]
+		if !ok || !cs.Ready || cs.RestartCount > 0 {
+			return false
+		}
+	}
+	initStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
 	for _, cs := range pod.Status.InitContainerStatuses {
+		initStatuses[cs.Name] = cs
+	}
+	for _, c := range pod.Spec.InitContainers {
+		cs, ok := initStatuses[c.Name]
+		if !ok || cs.RestartCount > 0 {
+			return false
+		}
 		if !cs.Ready && (cs.State.Terminated == nil || cs.State.Terminated.ExitCode != 0) {
 			return false
 		}

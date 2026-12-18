@@ -91,6 +91,10 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 	} else {
 		identity.ResourceVersion = final.ResourceVersion
 		identity.Payload = c.json(map[string]any{"expected_uid": node.UID, "observed_uid": final.UID, "initial_resource_version": node.ResourceVersion, "final_resource_version": final.ResourceVersion}, &identity)
+		if final.ResourceVersion != node.ResourceVersion {
+			identity.State = "changed"
+			identity.Notes = append(identity.Notes, "Node state changed during collection; the initial snapshot remains preserved")
+		}
 		c.add(identity)
 	}
 	return c.caseData

@@ -104,7 +104,7 @@ func formatReady(r core.Resource) string {
 		if !ok || len(containers) == 0 {
 			return "—"
 		}
-		ready, total, known := 0, 0, false
+		ready, total, known := 0, 0, 0
 		for _, item := range containers {
 			c, ok := item.(map[string]any)
 			if !ok {
@@ -115,14 +115,17 @@ func formatReady(r core.Resource) string {
 			}
 			total++
 			if val, ok := c["ready"].(bool); ok {
-				known = true
+				known++
 				if val {
 					ready++
 				}
 			}
 		}
-		if total == 0 || !known {
+		if total == 0 || known == 0 {
 			return "—"
+		}
+		if known < total {
+			return strconv.Itoa(ready) + "/" + strconv.Itoa(known) + "*"
 		}
 		return strconv.Itoa(ready) + "/" + strconv.Itoa(total)
 	case "deployments", "replicasets", "statefulsets", "daemonsets":
@@ -159,19 +162,23 @@ func formatRestarts(r core.Resource) string {
 	if !ok || len(containers) == 0 {
 		return "—"
 	}
-	restarts, known := 0, false
+	restarts, total, known := 0, 0, 0
 	for _, item := range containers {
 		c, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
+		total++
 		if count, ok := asInt(c["restart_count"]); ok {
-			known = true
+			known++
 			restarts += count
 		}
 	}
-	if !known {
+	if total == 0 || known == 0 {
 		return "—"
+	}
+	if known < total {
+		return strconv.Itoa(restarts) + "+"
 	}
 	return strconv.Itoa(restarts)
 }
