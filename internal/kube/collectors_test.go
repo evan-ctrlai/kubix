@@ -1,0 +1,264 @@
+package kube
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
+
+	"github.com/evan-ctrlai/kubix/internal/bundle"
+	"github.com/evan-ctrlai/kubix/internal/core"
+)
+
+func ownerRef(apiVersion, kind, name, uid string) metav1.OwnerReference {
+	yes := true
+	return metav1.OwnerReference{APIVersion: apiVersion, Kind: kind, Name: name, UID: types.UID(uid), Controller: &yes}
+}
+
+func TestCollectPodPendingPVCAndQuotaAndImagePullSkipsLogs(t *testing.T) {
+	sc := "fast-ssd"
+	pendingPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: "apps", UID: "pod-pending-1", ResourceVersion: "10",
+			OwnerReferences: []metav1.OwnerReference{ownerRef("apps/v1", "StatefulSet", "db", "sts-1")}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "db", Image: "postgres:17"}},
+			Volumes:    []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-db-0"}}}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/2 nodes available: persistentvolumeclaim data-db-0 not bound",
+			}},
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "db", Ready: false, RestartCount: 0,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "Back-off pulling image"}},
+			}},
+		},
+	}
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "apps", UID: "sts-1", ResourceVersion: "11"},
+		Spec:       appsv1.StatefulSetSpec{Replicas: ptr(int32(1))},
+		Status:     appsv1.StatefulSetStatus{ReadyReplicas: 0},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data-db-0", Namespace: "apps", UID: "pvc-1", ResourceVersion: "12"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &sc,
+			Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	}
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-quota", Namespace: "apps", UID: "rq-1"},
+		Status: corev1.ResourceQuotaStatus{
+			Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("10")},
+			Used: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("10")},
+		},
+	}
+
+	api := fake.NewClientset(pendingPod, sts, pvc, quota)
+	b := NewWithClient(api, "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "db-0", UID: "pod-pending-1"}, "", nil)
+
+	// Should follow StatefulSet owner, capture PVC + ResourceQuota, and skip logs because container never started.
+	findObservation(t, inv, "StatefulSet owner")
+	pvcObs := findObservation(t, inv, "Referenced PVC · data-db-0")
+	if !strings.Contains(pvcObs.Payload, "Pending") || !strings.Contains(pvcObs.Payload, "fast-ssd") {
+		t.Fatalf("PVC payload missing Pending/fast-ssd: %s", pvcObs.Payload)
+	}
+	findObservation(t, inv, "Namespace ResourceQuotas")
+	for _, obs := range inv.Observations {
+		if obs.Source == "kubernetes/pods/log" {
+			t.Fatalf("expected logs skipped for never-started ImagePullBackOff container, got %+v", obs)
+		}
+	}
+	bObj := bundle.Build(inv, "0.3.0-dev", false)
+	if !strings.Contains(bObj.SummaryMarkdown, "data-db-0") || !strings.Contains(bObj.SummaryMarkdown, "Unschedulable") {
+		t.Fatalf("summary missing PVC/scheduling context:\n%s", bObj.SummaryMarkdown)
+	}
+}
+
+func TestCollectPodOOMKilledReadsNodeAndDegradesOn403(t *testing.T) {
+	oomPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker-1", Namespace: "apps", UID: "pod-oom-1", ResourceVersion: "20",
+			OwnerReferences: []metav1.OwnerReference{ownerRef("batch/v1", "Job", "nightly-1", "job-1")}},
+		Spec: corev1.PodSpec{
+			NodeName: "node-a",
+			Containers: []corev1.Container{{
+				Name: "worker", Image: "busybox",
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")}},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "worker", Ready: false, RestartCount: 1, ContainerID: "containerd://abc",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}},
+			}},
+		},
+	}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly-1", Namespace: "apps", UID: "job-1",
+			OwnerReferences: []metav1.OwnerReference{ownerRef("batch/v1", "CronJob", "nightly", "cj-1")}},
+	}
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "apps", UID: "cj-1"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 * * * *"},
+	}
+
+	api := fake.NewClientset(oomPod, job, cj)
+	api.PrependReactor("get", "nodes", func(action ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "node-a", errors.New("forbidden"))
+	})
+	b := NewWithClient(api, "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "worker-1", UID: "pod-oom-1"}, "", nil)
+
+	findObservation(t, inv, "Job owner")
+	findObservation(t, inv, "CronJob owner")
+	nodeObs := findObservation(t, inv, "Assigned Node · node-a")
+	if nodeObs.State != "unavailable" || len(nodeObs.Errors) == 0 || !strings.Contains(nodeObs.Errors[0], "403") {
+		t.Fatalf("expected graceful 403 gap on Node read: %+v", nodeObs)
+	}
+}
+
+func TestCollectDeploymentRollout(t *testing.T) {
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "apps", UID: "dep-1", Generation: 3, ResourceVersion: "30"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr(int32(2)),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "checkout"}},
+		},
+		Status: appsv1.DeploymentStatus{
+			ReadyReplicas: 0, ObservedGeneration: 3,
+			Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "ReplicaSet timed out"}},
+		},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "checkout-v3", Namespace: "apps", UID: "rs-3", Labels: map[string]string{"app": "checkout"},
+			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "3"},
+			OwnerReferences: []metav1.OwnerReference{ownerRef("apps/v1", "Deployment", "checkout", "dep-1")},
+		},
+		Spec: appsv1.ReplicaSetSpec{Replicas: ptr(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "checkout"}}},
+	}
+	rsEvent := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "rs-ev-1", Namespace: "apps", UID: "ev-rs-1"},
+		InvolvedObject: corev1.ObjectReference{Kind: "ReplicaSet", Name: "checkout-v3", Namespace: "apps", UID: "rs-3"},
+		Type:           "Warning", Reason: "FailedCreate", Message: "exceeded quota: pods",
+	}
+
+	api := fake.NewClientset(dep, rs, rsEvent)
+	b := NewWithClient(api, "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "deployments", Namespace: "apps", Name: "checkout", UID: "dep-1"}, "", nil)
+
+	findObservation(t, inv, "Deployment snapshot")
+	findObservation(t, inv, "Owned ReplicaSets")
+	rsEvObs := findObservation(t, inv, "Newest ReplicaSet events")
+	if !strings.Contains(rsEvObs.Payload, "FailedCreate") {
+		t.Fatalf("missing FailedCreate RS event: %s", rsEvObs.Payload)
+	}
+	bObj := bundle.Build(inv, "0.3.0-dev", false)
+	if !strings.Contains(bObj.SummaryMarkdown, "ProgressDeadlineExceeded") || !strings.Contains(bObj.SummaryMarkdown, "FailedCreate") {
+		t.Fatalf("deployment summary missing key rollout findings:\n%s", bObj.SummaryMarkdown)
+	}
+}
+
+func TestCollectServiceTargetPortMismatch(t *testing.T) {
+	readyTrue := true
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "apps", UID: "svc-1", ResourceVersion: "1"},
+		Spec: corev1.ServiceSpec{
+			Type:      corev1.ServiceTypeClusterIP,
+			ClusterIP: "10.96.0.10",
+			Selector:  map[string]string{"app": "orders"},
+			Ports:     []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(9090)}},
+		},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "orders-0", Namespace: "apps", UID: "pod-ord-1", Labels: map[string]string{"app": "orders"}},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "web", Image: "nginx", Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}}}},
+		},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	es := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "orders-abc", Namespace: "apps", UID: "es-1", Labels: map[string]string{discoveryv1.LabelServiceName: "orders"}},
+		Endpoints:  []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.5"}, Conditions: discoveryv1.EndpointConditions{Ready: &readyTrue}}},
+	}
+
+	api := fake.NewClientset(svc, pod, es)
+	b := NewWithClient(api, "test", "apps")
+	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "services", Namespace: "apps", Name: "orders", UID: "svc-1"}, "", nil)
+
+	analysisObs := findObservation(t, inv, "Service routing analysis")
+	if !strings.Contains(analysisObs.Payload, "9090") || !strings.Contains(analysisObs.Payload, `"healthy":false`) {
+		t.Fatalf("expected targetPort 9090 mismatch in routing analysis: %s", analysisObs.Payload)
+	}
+	bObj := bundle.Build(inv, "0.3.0-dev", false)
+	if !strings.Contains(bObj.SummaryMarkdown, "targets 9090") {
+		t.Fatalf("service summary missing port mismatch:\n%s", bObj.SummaryMarkdown)
+	}
+}
+
+func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-1", ResourceVersion: "5"},
+		Spec:       corev1.NodeSpec{Unschedulable: true, Taints: []corev1.Taint{{Key: "node.kubernetes.io/memory-pressure", Effect: corev1.TaintEffectNoSchedule}}},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeReady, Status: corev1.ConditionFalse, Reason: "KubeletNotReady"},
+				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionTrue, Reason: "KubeletHasInsufficientMemory"},
+			},
+		},
+	}
+	evicted := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "evicted-1", Namespace: "apps", UID: "pod-ev-1"},
+		Spec:       corev1.PodSpec{NodeName: "worker-1", Containers: []corev1.Container{{Name: "app", Image: "busybox"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"},
+	}
+	warnEv := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "ev-warn", Namespace: "apps", UID: "ev-w-1"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "evicted-1", Namespace: "apps", UID: "pod-ev-1"},
+		Type:           "Warning", Reason: "Evicted", Message: "password=leaked-secret memory low",
+	}
+
+	api := fake.NewClientset(node, evicted, warnEv)
+	b := NewWithClient(api, "test", "apps")
+
+	nodeInv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "nodes", Name: "worker-1", UID: "node-1"}, "", nil)
+	nodeBundle := bundle.Build(nodeInv, "0.3.0-dev", false)
+	if !strings.Contains(nodeBundle.SummaryMarkdown, "MemoryPressure=True") || !strings.Contains(nodeBundle.SummaryMarkdown, "unschedulable=true") {
+		t.Fatalf("node summary missing pressure/cordon:\n%s", nodeBundle.SummaryMarkdown)
+	}
+
+	nsInv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}, "", nil)
+	if nsInv.Redactions.SecretsRedacted < 1 {
+		t.Fatalf("expected redaction stats to count scrubbed event secret, got %+v", nsInv.Redactions)
+	}
+	nsBundle := bundle.Build(nsInv, "0.3.0-dev", false)
+	raw, _ := json.Marshal(nsBundle)
+	if strings.Contains(string(raw), "leaked-secret") {
+		t.Fatal("secret leaked into namespace bundle")
+	}
+	if !strings.Contains(nsBundle.SummaryMarkdown, "Namespace incident snapshot") {
+		t.Fatalf("unexpected namespace summary:\n%s", nsBundle.SummaryMarkdown)
+	}
+}

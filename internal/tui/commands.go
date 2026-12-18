@@ -59,7 +59,12 @@ func askCommand(ctx context.Context, investigator core.Investigator, generation 
 }
 
 func crashLoopCommand(ctx context.Context, investigator core.Investigator, generation uint64, question string, selected core.ResourceRef, container string, events chan string) tea.Cmd {
-	if typed, ok := investigator.(core.CrashLoopInvestigator); ok {
+	if typed, ok := investigator.(core.ResourceInvestigator); ok {
+		return answerCommand(ctx, generation, events, func(onEvent func(string)) core.Answer {
+			return typed.Investigate(ctx, selected, container, onEvent)
+		})
+	}
+	if typed, ok := investigator.(core.CrashLoopInvestigator); ok && selected.Kind == "pods" {
 		return answerCommand(ctx, generation, events, func(onEvent func(string)) core.Answer {
 			return typed.InvestigateCrashLoop(ctx, selected, container, onEvent)
 		})

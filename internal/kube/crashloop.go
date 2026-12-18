@@ -2,39 +2,19 @@ package kube
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/redact"
 )
-
-const (
-	crashLoopMaxReads    = 10
-	crashLoopTimeout     = 60 * time.Second
-	crashLoopEventLimit  = 30
-	observationByteLimit = 64 * 1024
-)
-
-var _ core.CrashLoopCollector = (*Backend)(nil)
-
-type crashCapture struct {
-	backend  *Backend
-	ctx      context.Context
-	caseData *core.Investigation
-	reads    int
-	onEvent  func(string)
-}
 
 // CollectCrashLoop creates an immutable evidence case using a fixed read plan.
 // The usual Pod -> ReplicaSet -> Deployment path requires seven API operations:
@@ -42,14 +22,17 @@ type crashCapture struct {
 // identity check. Every read has a ten-second child deadline; the whole capture
 // has a sixty-second deadline and obeys any shorter caller deadline.
 func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef, container string, onEvent func(string)) *core.Investigation {
-	caseData := core.NewInvestigation(b.contextName, target.Namespace, target)
-	defer func() { caseData.FinishedAt = time.Now().UTC() }()
-	ctx, cancel := context.WithTimeout(ctx, crashLoopTimeout)
+	return b.collectPod(ctx, target, container, onEvent, "crashloop", crashLoopMaxReads)
+}
+
+func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, container string, onEvent func(string), invKind string, maxReads int) *core.Investigation {
+	c, cancel := newCaptureSession(b, ctx, invKind, target.Namespace, target, maxReads, onEvent)
 	defer cancel()
-	c := &crashCapture{backend: b, ctx: ctx, caseData: caseData, onEvent: onEvent}
+	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+
 	if target.Kind != "pods" {
-		c.gap("Target pod", "kubernetes/pods", target, "", "CrashLoop investigations require a selected pod")
-		return caseData
+		c.gap("Target pod", "kubernetes/pods", target, "", "Pod investigations require a selected pod")
+		return c.caseData
 	}
 	namespace, err := b.scope("pods", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 ||
@@ -59,12 +42,13 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 			message = err.Error()
 		}
 		c.gap("Target pod", "kubernetes/pods", target, "", message)
-		return caseData
+		return c.caseData
 	}
 	target.Namespace = namespace
-	caseData.Namespace, caseData.Target = namespace, target
+	c.caseData.Namespace, c.caseData.Target = namespace, target
 	c.limit("Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read")
 	c.limit("Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available")
+
 	query := fmt.Sprintf("GET pod namespace=%s name=%s expected_uid=%s", namespace, target.Name, target.UID)
 	pod, observation := captureRead(c, "Pod snapshot", "kubernetes/pods", target, query, func(ctx context.Context) (*corev1.Pod, error) {
 		return b.client.CoreV1().Pods(namespace).Get(ctx, target.Name, metav1.GetOptions{})
@@ -72,21 +56,25 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 	if pod == nil {
 		c.add(observation)
 		c.limit("Owner, log, and event reads were skipped because the target pod identity could not be established")
-		return caseData
+		return c.caseData
 	}
 	actual := resourceRef("pods", pod.ObjectMeta)
 	if actual.Name != target.Name || actual.Namespace != namespace || actual.UID == "" || (target.UID != "" && target.UID != actual.UID) {
 		c.changed(observation, target.UID, actual.UID, "Selected pod identity changed; refresh the resource list before investigating its replacement")
-		return caseData
+		return c.caseData
 	}
-	caseData.Target = actual
+	c.caseData.Target = actual
 	observation.Ref, observation.ResourceVersion = actual, pod.ResourceVersion
 	c.resource(observation, podResource(pod))
 	c.owners(pod.ObjectMeta, actual, true)
+
 	selected, selectionNote := failingContainer(pod, container)
+	skipLogs := selected != "" && container == "" && containerNeverStarted(pod, selected)
 	var pending []core.Observation
 	if selected == "" {
 		c.gap("Container selection", "kubernetes/pods", actual, "Choose a failing container", selectionNote)
+	} else if skipLogs {
+		c.limit("Container " + selected + " has not started (image pull or container creation blocked); log reads were skipped")
 	} else {
 		for _, previous := range []bool{true, false} {
 			mode := "Current"
@@ -115,7 +103,9 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 					logs = logs[:logBytes]
 					logObservation.Notes = append(logObservation.Notes, "Server response exceeded the byte limit; extra content was discarded")
 				}
-				logObservation.Payload = boundedLogPayload(string(logs), &logObservation)
+				var logStats redact.Stats
+				logObservation.Payload, logStats = boundedLogPayloadWithStats(string(logs), &logObservation)
+				c.addRedactStats(logStats)
 				if selectionNote != "" {
 					logObservation.Notes = append(logObservation.Notes, selectionNote)
 				}
@@ -123,7 +113,15 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 			pending = append(pending, logObservation)
 		}
 	}
-	c.events(pod)
+
+	c.objectEvents("Pod events", actual, pod.Namespace, pod.UID)
+
+	// Adaptive reads (PVC, ResourceQuota, assigned Node) run on the unified Pod
+	// collector; CollectCrashLoop preserves its fixed 7-read contract.
+	if invKind != "crashloop" {
+		c.collectPodAdaptiveContext(pod, actual)
+	}
+
 	// Logs cannot be tied to a UID in the API request itself. Do not publish them
 	// as captured evidence until the pod and selected container are rechecked.
 	final, identity := captureRead(c, "Pod identity verification", "kubernetes/pods", actual,
@@ -132,12 +130,16 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 			return b.client.CoreV1().Pods(namespace).Get(ctx, pod.Name, metav1.GetOptions{})
 		})
 	verified := final != nil && final.Name == pod.Name && final.Namespace == namespace && final.UID == pod.UID
-	initialInstance, finalInstance := containerInstance(pod, selected), ""
-	if verified {
-		finalInstance = containerInstance(final, selected)
+	logCheckContainer := selected
+	if skipLogs {
+		logCheckContainer = ""
 	}
-	containerUnverified := selected != "" && (initialInstance == "" || finalInstance == "")
-	containerChanged := verified && selected != "" && initialInstance != finalInstance
+	initialInstance, finalInstance := containerInstance(pod, logCheckContainer), ""
+	if verified {
+		finalInstance = containerInstance(final, logCheckContainer)
+	}
+	containerUnverified := logCheckContainer != "" && (initialInstance == "" || finalInstance == "")
+	containerChanged := verified && logCheckContainer != "" && initialInstance != finalInstance
 	if final == nil {
 		c.add(identity)
 		c.limit("The final pod identity read failed; log content was discarded because its resource identity could not be verified")
@@ -147,7 +149,7 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 		identity.ResourceVersion = final.ResourceVersion
 		identity.Payload = c.json(map[string]any{"expected_uid": pod.UID, "observed_uid": final.UID,
 			"initial_resource_version": pod.ResourceVersion, "final_resource_version": final.ResourceVersion,
-			"container": selected, "container_changed": containerChanged, "container_verified": selected != "" && !containerUnverified}, &identity)
+			"container": logCheckContainer, "container_changed": containerChanged, "container_verified": logCheckContainer != "" && !containerUnverified}, &identity)
 		if pod.ResourceVersion != final.ResourceVersion || containerChanged {
 			identity.State = "changed"
 			identity.Notes = append(identity.Notes, "Pod state changed during collection; the original snapshot remains preserved")
@@ -169,201 +171,135 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 		}
 		c.add(item)
 	}
-	return caseData
+	return c.caseData
 }
 
-func captureRead[T any](c *crashCapture, title, source string, ref core.ResourceRef, query string, read func(context.Context) (T, error)) (T, core.Observation) {
-	var zero T
-	observation := core.Observation{Title: title, Source: source, Ref: ref, Query: query, Format: "json", State: "unavailable"}
-	if c.ctx.Err() != nil {
-		observation.CapturedAt = time.Now().UTC()
-		observation.Errors = []string{"Read skipped: investigation canceled or its time budget expired"}
-		return zero, observation
-	}
-	if c.reads >= crashLoopMaxReads {
-		observation.CapturedAt = time.Now().UTC()
-		observation.Errors = []string{"Read skipped: investigation API operation budget exhausted"}
-		return zero, observation
-	}
-	c.reads++
-	if c.onEvent != nil {
-		c.onEvent(title)
-	}
-	ctx, cancel := context.WithTimeout(c.ctx, readTimeout)
-	defer cancel()
-	value, err := read(ctx)
-	observation.CapturedAt = time.Now().UTC()
-	if err != nil {
-		observation.Errors = failure("collect_crashloop", err).Errors
-		return zero, observation
-	}
-	observation.State = "captured"
-	return value, observation
-}
-
-func (c *crashCapture) limit(message string) {
-	message = redact.Text(message, 1000)
-	for _, existing := range c.caseData.Limitations {
-		if existing == message {
-			return
+func (c *captureSession) collectPodAdaptiveContext(pod *corev1.Pod, actual core.ResourceRef) {
+	// 1. Referenced PVCs when Pod is Pending or ContainerCreating.
+	if podNeedsPVCCheck(pod) {
+		pvcs := podPVCRefs(pod.Spec.Volumes)
+		for i := 0; i < min(len(pvcs), 3); i++ {
+			if c.reads >= c.maxReads-1 {
+				break
+			}
+			claimName, _ := pvcs[i].(string)
+			if claimName == "" || len(validation.IsDNS1123Subdomain(claimName)) != 0 {
+				continue
+			}
+			pvcRef := core.ResourceRef{Kind: "persistentvolumeclaims", Namespace: pod.Namespace, Name: claimName}
+			pvcQuery := fmt.Sprintf("GET pvc namespace=%s name=%s", pod.Namespace, claimName)
+			pvcObj, pvcObs := captureRead(c, "Referenced PVC · "+claimName, "kubernetes/persistentvolumeclaims", pvcRef, pvcQuery, func(ctx context.Context) (*corev1.PersistentVolumeClaim, error) {
+				return c.backend.client.CoreV1().PersistentVolumeClaims(pod.Namespace).Get(ctx, claimName, metav1.GetOptions{})
+			})
+			if pvcObj == nil {
+				c.add(pvcObs)
+				continue
+			}
+			pvcObs.ResourceVersion = pvcObj.ResourceVersion
+			c.resource(pvcObs, pvcResource(pvcObj))
 		}
 	}
-	c.caseData.Limitations = append(c.caseData.Limitations, message)
-}
 
-func (c *crashCapture) add(observation core.Observation) {
-	for n, message := range observation.Errors {
-		observation.Errors[n] = redact.Text(message, 1000)
-		c.limit(observation.Title + ": " + observation.Errors[n])
-	}
-	c.caseData.AddObservation(observation)
-}
-
-func (c *crashCapture) gap(title, source string, ref core.ResourceRef, query, message string) {
-	c.add(core.Observation{Title: title, Source: source, Ref: ref, Query: query,
-		State: "unavailable", Format: "json", Errors: []string{message}})
-}
-
-func (c *crashCapture) changed(observation core.Observation, expectedUID, observedUID, message string) {
-	observation.State = "changed"
-	observation.Errors = []string{message}
-	observation.Payload = c.json(map[string]any{"expected_uid": expectedUID, "observed_uid": observedUID}, &observation)
-	c.add(observation)
-}
-
-func (c *crashCapture) json(value any, observation *core.Observation) string {
-	encoded, err := json.Marshal(value)
-	if err == nil && len(encoded) <= observationByteLimit {
-		return string(encoded)
-	}
-	observation.State = "sampled"
-	observation.Notes = append(observation.Notes, "Structured data exceeded the 64 KiB observation limit or could not be encoded; payload omitted")
-	c.limit(observation.Title + ": structured payload omitted because of the capture limit")
-	return `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`
-}
-
-func (c *crashCapture) resource(observation core.Observation, resource core.Resource) {
-	observation.Ref = resource.Ref
-	observation.Notes = append(observation.Notes, "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded")
-	if encoded, err := json.Marshal(resource); err != nil || len(encoded) > observationByteLimit {
-		// Bound the browser copy as well as the serialized observation. Keeping a
-		// large Details map here would bypass the evidence payload limit.
-		resource.Details = map[string]any{"omitted": true, "reason": "Sanitized resource details exceeded the 64 KiB capture limit"}
-		observation.State = "sampled"
-		observation.Notes = append(observation.Notes, "Resource details exceeded the capture limit; only identity, status, and summary were retained")
-		c.limit(observation.Title + ": resource details were omitted because of the capture limit")
-	}
-	observation.Payload = c.json(resource, &observation)
-	c.add(observation)
-	for _, existing := range c.caseData.Resources {
-		if existing.Ref.Key() == resource.Ref.Key() {
-			return
-		}
-	}
-	c.caseData.Resources = append(c.caseData.Resources, resource)
-}
-
-func (c *crashCapture) owners(meta metav1.ObjectMeta, child core.ResourceRef, allowReplica bool) {
-	controllers := []metav1.OwnerReference{}
-	for _, owner := range meta.OwnerReferences {
-		if owner.Controller != nil && *owner.Controller {
-			controllers = append(controllers, owner)
-		}
-	}
-	if len(controllers) != 1 {
-		message := "No controller owner is recorded; this may be a standalone pod or ReplicaSet"
-		if len(controllers) > 1 {
-			message = "Multiple controller owners are recorded; owner traversal was skipped because it is ambiguous"
-		}
-		c.gap("Workload owner", "kubernetes/owners", child, "Follow controller ownerReference UID", message)
-		return
-	}
-	owner := controllers[0]
-	if owner.UID == "" || len(validation.IsDNS1123Subdomain(owner.Name)) != 0 || owner.APIVersion != "apps/v1" {
-		c.gap("Workload owner", "kubernetes/owners", child, "Follow controller ownerReference UID", "Controller owner identity or API version is unsupported; no owner read was attempted")
-		return
-	}
-	ref := core.ResourceRef{Namespace: child.Namespace, Name: owner.Name, UID: string(owner.UID)}
-	query := fmt.Sprintf("GET owner namespace=%s name=%s expected_uid=%s", ref.Namespace, ref.Name, ref.UID)
-	switch owner.Kind {
-	case "ReplicaSet":
-		if !allowReplica {
-			c.gap("Workload owner", "kubernetes/owners", child, query, "Unexpected nested ReplicaSet owner; traversal stopped")
-			return
-		}
-		ref.Kind = "replicasets"
-		obj, observation := captureRead(c, "ReplicaSet owner", "kubernetes/replicasets", ref, query, func(ctx context.Context) (*appsv1.ReplicaSet, error) {
-			return c.backend.client.AppsV1().ReplicaSets(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	// 2. Namespace ResourceQuotas when Pod is unschedulable with no assigned node.
+	if podUnschedulable(pod) && c.reads < c.maxReads-1 {
+		qQuery := fmt.Sprintf("LIST resourcequotas namespace=%s limit=20", pod.Namespace)
+		qList, qObs := captureRead(c, "Namespace ResourceQuotas", "kubernetes/resourcequotas", actual, qQuery, func(ctx context.Context) (*corev1.ResourceQuotaList, error) {
+			return c.backend.client.CoreV1().ResourceQuotas(pod.Namespace).List(ctx, metav1.ListOptions{Limit: 20})
 		})
-		if obj == nil {
-			c.add(observation)
-			c.limit("Deployment traversal was skipped because the ReplicaSet owner could not be read")
-			return
+		if qList == nil {
+			c.add(qObs)
+		} else {
+			quotas := make([]core.Resource, 0, len(qList.Items))
+			for i := range qList.Items {
+				quotas = append(quotas, resourceQuotaResource(&qList.Items[i]))
+			}
+			qObs.State, qObs.ResourceVersion = "sampled", qList.ResourceVersion
+			qObs.Payload = c.json(map[string]any{"quotas": quotas, "count": len(quotas)}, &qObs)
+			c.add(qObs)
 		}
-		if obj.UID != owner.UID || obj.Name != ref.Name || obj.Namespace != ref.Namespace {
-			c.changed(observation, ref.UID, string(obj.UID), "ReplicaSet owner identity differs from the captured Pod ownerReference; traversal stopped")
-			return
+	}
+
+	// 3. Assigned Node snapshot when Pod is OOMKilled, Evicted, or Unknown.
+	if podNeedsNodeCheck(pod) && c.reads < c.maxReads-1 {
+		nodeName := pod.Spec.NodeName
+		if len(validation.IsDNS1123Subdomain(nodeName)) == 0 {
+			nodeRef := core.ResourceRef{Kind: "nodes", Name: nodeName}
+			nodeQuery := fmt.Sprintf("GET node name=%s", nodeName)
+			nodeObj, nodeObs := captureRead(c, "Assigned Node · "+nodeName, "kubernetes/nodes", nodeRef, nodeQuery, func(ctx context.Context) (*corev1.Node, error) {
+				return c.backend.client.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+			})
+			if nodeObj == nil {
+				c.add(nodeObs)
+			} else {
+				nodeObs.ResourceVersion = nodeObj.ResourceVersion
+				c.resource(nodeObs, nodeResource(nodeObj))
+			}
 		}
-		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, replicaSetResource(obj))
-		c.owners(obj.ObjectMeta, ref, false)
-	case "Deployment":
-		ref.Kind = "deployments"
-		obj, observation := captureRead(c, "Deployment owner", "kubernetes/deployments", ref, query, func(ctx context.Context) (*appsv1.Deployment, error) {
-			return c.backend.client.AppsV1().Deployments(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
-		})
-		if obj == nil {
-			c.add(observation)
-			return
-		}
-		if obj.UID != owner.UID || obj.Name != ref.Name || obj.Namespace != ref.Namespace {
-			c.changed(observation, ref.UID, string(obj.UID), "Deployment owner identity differs from the captured controller reference; traversal stopped")
-			return
-		}
-		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, deploymentResource(obj))
-	default:
-		c.gap("Workload owner", "kubernetes/owners", child, query, "Controller owner kind "+redact.Text(owner.Kind, 80)+" is not collected in this version")
 	}
 }
 
-func (c *crashCapture) events(pod *corev1.Pod) {
-	ref := resourceRef("pods", pod.ObjectMeta)
-	selector := fields.OneTermEqualSelector("involvedObject.uid", string(pod.UID)).String()
-	query := fmt.Sprintf("LIST events namespace=%s field_selector=%s limit=%d", pod.Namespace, selector, crashLoopEventLimit)
-	list, observation := captureRead(c, "Pod events", "kubernetes/events", ref, query, func(ctx context.Context) (*corev1.EventList, error) {
-		return c.backend.client.CoreV1().Events(pod.Namespace).List(ctx, metav1.ListOptions{FieldSelector: selector, Limit: crashLoopEventLimit})
-	})
-	if list == nil {
-		c.add(observation)
-		return
+func podNeedsPVCCheck(pod *corev1.Pod) bool {
+	if len(pod.Spec.Volumes) == 0 {
+		return false
 	}
-	events := []core.Resource{}
-	skipped := 0
-	for _, event := range list.Items[:min(len(list.Items), crashLoopEventLimit)] {
-		if event.InvolvedObject.UID != pod.UID || event.Namespace != pod.Namespace ||
-			(event.InvolvedObject.Namespace != "" && event.InvolvedObject.Namespace != pod.Namespace) {
-			skipped++
+	if pod.Status.Phase == corev1.PodPending {
+		return true
+	}
+	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason == "ContainerCreating" {
+			return true
+		}
+	}
+	return false
+}
+
+func podUnschedulable(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
+		return false
+	}
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
+			return true
+		}
+	}
+	return false
+}
+
+func podNeedsNodeCheck(pod *corev1.Pod) bool {
+	if pod.Spec.NodeName == "" {
+		return false
+	}
+	if pod.Status.Reason == "Evicted" || pod.Status.Phase == corev1.PodUnknown {
+		return true
+	}
+	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...) {
+		if cs.State.Terminated != nil && (cs.State.Terminated.Reason == "OOMKilled" || cs.State.Terminated.ExitCode == 137) {
+			return true
+		}
+		if cs.LastTerminationState.Terminated != nil && (cs.LastTerminationState.Terminated.Reason == "OOMKilled" || cs.LastTerminationState.Terminated.ExitCode == 137) {
+			return true
+		}
+	}
+	return false
+}
+
+func containerNeverStarted(pod *corev1.Pod, name string) bool {
+	states := append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...)
+	for _, item := range states {
+		if item.Name != name {
 			continue
 		}
-		event.Message = redact.Text(event.Message, 1000)
-		resource := eventResource(&event)
-		if validRef(resource.Ref) {
-			events = append(events, resource)
+		if item.RestartCount > 0 || item.LastTerminationState.Terminated != nil || item.State.Running != nil || item.State.Terminated != nil {
+			return false
+		}
+		if item.State.Waiting != nil {
+			switch item.State.Waiting.Reason {
+			case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "ContainerCreating", "InvalidImageName":
+				return true
+			}
 		}
 	}
-	truncated := list.Continue != "" || len(list.Items) > crashLoopEventLimit
-	observation.State, observation.ResourceVersion = "sampled", list.ResourceVersion
-	observation.Notes = append(observation.Notes, "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred")
-	if truncated {
-		observation.Notes = append(observation.Notes, "More event pages exist; they were not fetched")
-		c.limit("Pod event history is incomplete because the bounded page was truncated")
-	}
-	if skipped > 0 {
-		observation.Notes = append(observation.Notes, "Events with unrelated UID or namespace were discarded")
-	}
-	observation.Payload = c.json(map[string]any{"events": events, "matched_count": len(events), "truncated": truncated, "selector": selector}, &observation)
-	c.add(observation)
+	return false
 }
 
 func failingContainer(pod *corev1.Pod, selected string) (string, string) {
@@ -432,7 +368,7 @@ func isActiveFailureState(state corev1.ContainerState) bool {
 	}
 	if state.Waiting != nil {
 		switch state.Waiting.Reason {
-		case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "OOMKilled":
+		case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "OOMKilled", "InvalidImageName":
 			return true
 		}
 	}
@@ -440,6 +376,9 @@ func isActiveFailureState(state corev1.ContainerState) bool {
 }
 
 func containerInstance(pod *corev1.Pod, name string) string {
+	if name == "" {
+		return ""
+	}
 	states := append(append([]corev1.ContainerStatus{}, pod.Status.ContainerStatuses...), pod.Status.InitContainerStatuses...)
 	for _, item := range states {
 		if item.Name != name {
@@ -472,11 +411,17 @@ func containerInstance(pod *corev1.Pod, name string) string {
 // API limits are requested, then enforced locally as well. Redaction can expand
 // short values, so bound its result without inserting text into a cited log line.
 func boundedLogPayload(raw string, observation *core.Observation) string {
-	payload := redact.Text(raw, -1)
+	payload, _ := boundedLogPayloadWithStats(raw, observation)
+	return payload
+}
+
+func boundedLogPayloadWithStats(raw string, observation *core.Observation) (string, redact.Stats) {
+	payload, stats := redact.TextWithStats(raw, -1)
 	lines := strings.Split(strings.TrimSuffix(payload, "\n"), "\n")
 	if len(lines) > 100 {
 		payload = strings.Join(lines[:100], "\n")
 		observation.Notes = append(observation.Notes, "Server returned more than 100 lines; extra lines were discarded")
+		stats.Truncations++
 	}
 	if len(payload) > logBytes {
 		payload = payload[:logBytes]
@@ -484,6 +429,7 @@ func boundedLogPayload(raw string, observation *core.Observation) string {
 			payload = payload[:len(payload)-1]
 		}
 		observation.Notes = append(observation.Notes, "Redacted log text exceeded 16 KB; extra content was discarded")
+		stats.Truncations++
 	}
-	return payload
+	return payload, stats
 }

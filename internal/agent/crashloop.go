@@ -4,20 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
+var _ core.ResourceInvestigator = (*Investigator)(nil)
+
 var investigationReferences = regexp.MustCompile(`\[(?:E|R)\d+\]`)
 var questionWords = regexp.MustCompile(`[a-z0-9][a-z0-9.-]*`)
-var diagnosticLogLine = regexp.MustCompile(`(?i)(fatal|error|panic|exception|missing|oom|killed|denied|failed|exit)`)
 
 func crashLoopQuestion(question string, selected *core.ResourceRef) bool {
 	q := strings.ToLower(question)
@@ -29,6 +30,13 @@ func crashLoopQuestion(question string, selected *core.ResourceRef) bool {
 
 // InvestigateCrashLoop provides an explicit, typed entry point for the terminal.
 func (i *Investigator) InvestigateCrashLoop(ctx context.Context, target core.ResourceRef, container string, onEvent func(string)) core.Answer {
+	return i.Investigate(ctx, target, container, onEvent)
+}
+
+// Investigate captures bounded, sequential read-only evidence for any supported
+// target resource (pods, deployments, statefulsets, daemonsets, jobs, services,
+// nodes, or namespace) and summarizes it with grounded [E#] citations.
+func (i *Investigator) Investigate(ctx context.Context, target core.ResourceRef, container string, onEvent func(string)) core.Answer {
 	select {
 	case i.gate <- struct{}{}:
 		defer func() { <-i.gate }()
@@ -40,7 +48,11 @@ func (i *Investigator) InvestigateCrashLoop(ctx context.Context, target core.Res
 	if onEvent == nil {
 		onEvent = func(string) {}
 	}
-	return i.collectAndSummarize(ctx, "Investigate this selected pod using its captured state and logs. Do not assume that it is restarting or that any earlier failure occurred.", target, container, onEvent, true, nil)
+	prompt := "Investigate this selected " + target.Kind + " using its captured state and evidence. Do not assume that any failure occurred if the captured state is healthy."
+	if target.Kind == "pods" {
+		prompt = "Investigate this selected pod using its captured state and logs. Do not assume that it is restarting or that any earlier failure occurred."
+	}
+	return i.collectAndSummarize(ctx, prompt, target, container, onEvent, true, nil)
 }
 
 func (i *Investigator) investigateQuestion(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
@@ -120,20 +132,32 @@ func (i *Investigator) investigateTool(ctx context.Context, question string, sel
 }
 
 func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel bool, limitations []string) core.Answer {
-	collector, ok := i.backend.(core.CrashLoopCollector)
-	if !ok {
-		return core.Answer{Text: "This backend does not support captured CrashLoop investigations."}
+	resourceCollector, hasResourceCollector := i.backend.(core.ResourceCollector)
+	crashCollector, hasCrashCollector := i.backend.(core.CrashLoopCollector)
+	if !hasResourceCollector && !hasCrashCollector {
+		return core.Answer{Text: "This backend does not support captured investigations."}
 	}
-	if target.Kind != "pods" || target.Name == "" || target.Namespace == "" || len(target.Name) > 253 || len(target.Namespace) > 63 || len(container) > 63 {
-		return core.Answer{Text: "Choose a pod with an explicit namespace to investigate."}
+	if !supportedInvestigationTarget(target) || len(target.Name) > 253 || len(target.Namespace) > 63 || len(container) > 63 {
+		return core.Answer{Text: "Choose a supported resource (pod, deployment, statefulset, daemonset, job, service, or node) to investigate."}
 	}
-	if i.backend.Namespace() != "" && target.Namespace != i.backend.Namespace() {
-		return core.Answer{Text: "The pod is outside the configured namespace scope."}
+	if target.Kind != "pods" && !hasResourceCollector {
+		return core.Answer{Text: "This backend only supports captured Pod investigations."}
+	}
+	if target.Kind != "nodes" && target.Kind != "namespace" && target.Namespace == "" {
+		return core.Answer{Text: "Choose a resource with an explicit namespace to investigate."}
+	}
+	if target.Kind != "nodes" && i.backend.Namespace() != "" && target.Namespace != "" && target.Namespace != i.backend.Namespace() {
+		return core.Answer{Text: "The resource is outside the configured namespace scope."}
 	}
 	if ctx.Err() != nil {
 		return core.Answer{Text: "Investigation cancelled or reached its time budget."}
 	}
-	inv := captureSafely(ctx, collector, target, container, onEvent)
+	var inv *core.Investigation
+	if hasResourceCollector {
+		inv = captureResourceSafely(ctx, resourceCollector, target, container, onEvent)
+	} else {
+		inv = captureSafely(ctx, crashCollector, target, container, onEvent)
+	}
 	if inv == nil {
 		inv = core.NewInvestigation(i.backend.ContextName(), target.Namespace, target)
 		inv.AddObservation(core.Observation{Title: "Capture unavailable", Source: "collector", Ref: target, State: "unavailable", Errors: []string{"The evidence collector could not complete the investigation."}})
@@ -202,6 +226,17 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 	return finish(text)
 }
 
+func supportedInvestigationTarget(target core.ResourceRef) bool {
+	switch target.Kind {
+	case "pods", "deployments", "statefulsets", "daemonsets", "jobs", "services", "nodes":
+		return target.Name != ""
+	case "namespace":
+		return true
+	default:
+		return false
+	}
+}
+
 func captureSafely(ctx context.Context, collector core.CrashLoopCollector, target core.ResourceRef, container string, onEvent func(string)) (inv *core.Investigation) {
 	defer func() {
 		if recover() != nil {
@@ -209,6 +244,15 @@ func captureSafely(ctx context.Context, collector core.CrashLoopCollector, targe
 		}
 	}()
 	return collector.CollectCrashLoop(ctx, target, container, onEvent)
+}
+
+func captureResourceSafely(ctx context.Context, collector core.ResourceCollector, target core.ResourceRef, container string, onEvent func(string)) (inv *core.Investigation) {
+	defer func() {
+		if recover() != nil {
+			inv = nil
+		}
+	}()
+	return collector.CollectInvestigation(ctx, target, container, onEvent)
 }
 
 func hasCapturedPayload(inv *core.Investigation) bool {
@@ -220,53 +264,8 @@ func hasCapturedPayload(inv *core.Investigation) bool {
 	return false
 }
 
-var focusedJSONSpecs = buildFocusedJSONSpecs()
-
-func buildFocusedJSONSpecs() []core.PointerCitationSpec {
-	paths := make([]string, 0, 66)
-	paths = append(paths, "/status", "/summary", "/details/owners", "/details/ready_replicas", "/details/desired_replicas")
-	for n := range 5 {
-		paths = append(paths, fmt.Sprintf("/events/%d/summary", n))
-	}
-	for n := range 8 {
-		for _, field := range []string{"restart_count", "ready", "state/terminated/reason", "state/terminated/exit_code", "state/waiting/reason", "last_state/terminated/reason", "last_state/terminated/exit_code"} {
-			paths = append(paths, fmt.Sprintf("/details/containers/%d/%s", n, field))
-		}
-	}
-	specs := make([]core.PointerCitationSpec, len(paths))
-	for i, path := range paths {
-		label := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
-		specs[i] = core.PointerCitationSpec{Pointer: path, LabelSuffix: " · " + label}
-	}
-	return specs
-}
-
 func addFocusedCitations(inv *core.Investigation) {
-	for _, o := range inv.Observations {
-		if o.State == "unavailable" || o.State == "changed" {
-			continue
-		}
-		if o.Format == "json" {
-			inv.AddJSONCitations(o.ID, o.Title, focusedJSONSpecs)
-		} else if o.Format == "log" && o.Payload != "" {
-			lines := strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
-			chosen := []int{}
-			for n, line := range lines {
-				if diagnosticLogLine.MatchString(line) {
-					chosen = append(chosen, n+1)
-					if len(chosen) == 3 {
-						break
-					}
-				}
-			}
-			if len(chosen) == 0 {
-				chosen = []int{1}
-			}
-			for _, line := range chosen {
-				_, _ = inv.AddCitation(core.EvidenceCitation{ObservationID: o.ID, Label: fmt.Sprintf("%s · line %d", o.Title, line), LineStart: line, LineEnd: line})
-			}
-		}
-	}
+	bundle.AddFocusedCitations(inv)
 }
 
 func citationPayload(o core.Observation, c core.EvidenceCitation) string {
@@ -514,268 +513,21 @@ func renderInvestigationSummary(raw string, inv *core.Investigation, visible map
 }
 
 func deterministicInvestigation(inv *core.Investigation) string {
-	type obsPointer struct{ obsID, pointer string }
-	citationIDByPointer := make(map[obsPointer]string, len(inv.Citations))
-	for _, c := range inv.Citations {
-		if c.JSONPointer != "" {
-			key := obsPointer{c.ObservationID, c.JSONPointer}
-			if _, exists := citationIDByPointer[key]; !exists {
-				citationIDByPointer[key] = c.ID
-			}
-		}
-	}
-	obsByID := make(map[string]*core.Observation, len(inv.Observations))
-	for idx := range inv.Observations {
-		obsByID[inv.Observations[idx].ID] = &inv.Observations[idx]
-	}
-	find := func(obsID string, root any, pointer string) (string, string) {
-		id, ok := citationIDByPointer[obsPointer{obsID, pointer}]
-		if !ok {
-			return "", ""
-		}
-		value, found := core.ResolveJSONPointer(root, pointer)
-		if !found {
-			return "", ""
-		}
-		return inlineCapture(fmt.Sprint(value)), " [" + id + "]"
-	}
-	facts, owners, events := []string{}, []string{}, []string{}
-	for _, o := range inv.Observations {
-		if o.State != "captured" && o.State != "sampled" {
-			continue
-		}
-		isPod := o.Format == "json" && o.Ref.Kind == "pods" && o.Source == "kubernetes/pods"
-		isOwner := o.Format == "json" && (o.Ref.Kind == "replicasets" || o.Ref.Kind == "deployments")
-		isEvent := o.Format == "json" && o.Source == "kubernetes/events"
-		if !isPod && !isOwner && !isEvent {
-			continue
-		}
-		var root any
-		if json.Unmarshal([]byte(o.Payload), &root) != nil {
-			continue
-		}
-		if isPod {
-			status, cited := find(o.ID, root, "/status")
-			if cited != "" {
-				facts = append(facts, "At capture, pod `"+inlineCapture(o.Ref.Name)+"` was **"+status+"**."+cited)
-			}
-			for n := range 8 {
-				prefix := fmt.Sprintf("/details/containers/%d/", n)
-				name, _ := core.ResolveJSONPointer(root, prefix+"name")
-				restarts, rc := find(o.ID, root, prefix+"restart_count")
-				reason, reasonCitation := find(o.ID, root, prefix+"last_state/terminated/reason")
-				exit, exitCitation := find(o.ID, root, prefix+"last_state/terminated/exit_code")
-				terminationLabel := "last termination"
-				if currentReason, currentRef := find(o.ID, root, prefix+"state/terminated/reason"); currentRef != "" {
-					reason, reasonCitation = currentReason, currentRef
-					exit, exitCitation = find(o.ID, root, prefix+"state/terminated/exit_code")
-					terminationLabel = "current termination"
-				}
-				if rc == "" && reasonCitation == "" && exitCitation == "" {
-					continue
-				}
-				text := "Container `" + inlineCapture(fmt.Sprint(name)) + "`"
-				if rc != "" {
-					text += " has " + restarts + " restarts" + rc
-				}
-				if reasonCitation != "" {
-					text += "; " + terminationLabel + ": " + reason + reasonCitation
-				}
-				if exitCitation != "" {
-					text += " (exit " + exit + ")" + exitCitation
-				}
-				facts = append(facts, text+".")
-				if len(facts) >= 3 {
-					break
-				}
-			}
-		}
-		if isOwner {
-			summary, cited := find(o.ID, root, "/summary")
-			if cited != "" {
-				kind := "ReplicaSet"
-				if o.Ref.Kind == "deployments" {
-					kind = "Deployment"
-				}
-				owners = append(owners, "Captured owning "+kind+" `"+inlineCapture(o.Ref.Name)+"`: "+summary+"."+cited)
-			}
-		}
-		if isEvent {
-			if summary, cited := find(o.ID, root, "/events/0/summary"); cited != "" {
-				events = append(events, "A related event reports: "+summary+"."+cited)
-			}
-		}
-	}
-	seenLogs := map[string]bool{}
-	logLines := map[string][]string{}
-	logCount := 0
-	for _, c := range orderedCaptureCitations(inv) {
-		if c.LineStart == 0 {
-			continue
-		}
-		o := obsByID[c.ObservationID]
-		if o == nil || o.Format != "log" || o.Payload == "" || (o.State != "captured" && o.State != "sampled") {
-			continue
-		}
-		lines, seen := logLines[o.ID]
-		if !seen {
-			lines = strings.Split(strings.TrimSuffix(o.Payload, "\n"), "\n")
-			logLines[o.ID] = lines
-		}
-		if c.LineStart < 1 || c.LineEnd < c.LineStart || c.LineEnd > len(lines) {
-			continue
-		}
-		line := inlineCapture(strings.Join(lines[c.LineStart-1:c.LineEnd], "\n"))
-		logKey := o.ID + ":" + line
-		if seenLogs[logKey] {
-			continue
-		}
-		seenLogs[logKey] = true
-		facts = append(facts, investigationProse(o.Title, 200)+" report: `"+line+"`. ["+c.ID+"]")
-		logCount++
-		if logCount == 2 {
-			break
-		}
-	}
-	facts = append(facts, owners...)
-	facts = append(facts, events...)
-	healthy := isHealthyCapture(inv)
-	var out strings.Builder
-	heading := "**CrashLoop investigation · "
-	if healthy {
-		heading = "**Pod investigation · "
-	}
-	out.WriteString(heading + inlineCapture(inv.Target.Name) + "**\n\n**Captured observations**\n")
-	if len(facts) == 0 {
-		out.WriteString("- No diagnostic fields or log excerpts were captured. Open the evidence records for the unavailable reads.\n")
-	}
-	for _, fact := range facts[:min(len(facts), 8)] {
-		out.WriteString("- " + fact + "\n")
-	}
-	if healthy {
-		out.WriteString("- No active failure, restarts, or warning events were observed in this capture.\n")
-	}
-	out.WriteString(investigationGaps(inv))
-	previousLogsUnavailable := false
-	for _, observation := range inv.Observations {
-		if logStream(observation) == "previous" &&
-			(observation.State == "unavailable" || observation.State == "changed") {
-			previousLogsUnavailable = true
-			break
-		}
-	}
-	if previousLogsUnavailable {
-		out.WriteString("\nAn unavailable previous-log sample leaves earlier container output unknown; missing logs do not prove no failure occurred.\n")
-	}
-	if healthy {
-		out.WriteString("\nThis capture does not establish a root cause or prove that no historical failure occurred. No changes were executed.")
-	} else {
-		out.WriteString("\n**Next checks**\n- Compare the cited termination state and startup errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.")
-	}
-	return out.String()
+	return bundle.DeterministicSummary(inv)
 }
 
 func isHealthyCapture(inv *core.Investigation) bool {
-	if inv == nil {
-		return false
-	}
-	podHealthy := false
-	for _, o := range inv.Observations {
-		if o.Source == "kubernetes/pods" && o.Format == "json" && o.State == "captured" {
-			var r core.Resource
-			if json.Unmarshal([]byte(o.Payload), &r) != nil || r.Ref != inv.Target {
-				continue
-			}
-			if r.Status != "Running" {
-				return false
-			}
-			cs, ok := r.Details["containers"].([]any)
-			if !ok || len(cs) == 0 {
-				return false
-			}
-			for _, raw := range cs {
-				c, ok := raw.(map[string]any)
-				if !ok {
-					return false
-				}
-				ready, rok := c["ready"].(bool)
-				count, cok := c["restart_count"].(float64)
-				if !rok || !ready || !cok || count != 0 {
-					return false
-				}
-			}
-			podHealthy = true
-		}
-		if o.Source == "kubernetes/events" && o.Format == "json" && (o.State == "captured" || o.State == "sampled") {
-			var ev struct {
-				Events []core.Resource `json:"events"`
-			}
-			if json.Unmarshal([]byte(o.Payload), &ev) == nil {
-				for _, e := range ev.Events {
-					if strings.EqualFold(e.Status, "Warning") {
-						return false
-					}
-				}
-			}
-		}
-		if o.Format == "log" && (o.State == "captured" || o.State == "sampled") && diagnosticLogLine.MatchString(o.Payload) {
-			return false
-		}
-	}
-	return podHealthy
+	return bundle.IsHealthyCapture(inv)
 }
 
 func inlineCapture(value string) string {
-	return strings.ReplaceAll(investigationProse(value, 400), "`", "'")
+	return bundle.InlineCapture(value)
 }
 
-// Rendered Markdown must not turn untrusted prose into clickable evidence IDs.
-// Decode once, then neutralize both brackets and remaining entity introducers.
-// Only the presentation changes: immutable captured payloads remain exact.
 func investigationProse(value string, maxChars int) string {
-	value = html.UnescapeString(value)
-	value = strings.NewReplacer("&", "＆", "[", "［", "]", "］").Replace(value)
-	return strings.ReplaceAll(redact.Text(value, maxChars), "\n", " ")
+	return bundle.Prose(value, maxChars)
 }
 
 func investigationGaps(inv *core.Investigation) string {
-	items := []string{}
-	seen := map[string]bool{}
-	add := func(text, citation string) {
-		text = investigationProse(text, 1000)
-		if text != "" && !seen[text] {
-			seen[text] = true
-			items = append(items, "- "+text+citation)
-		}
-	}
-	sampled := false
-	for _, o := range inv.Observations {
-		sampled = sampled || o.State == "sampled"
-		if o.State == "unavailable" || o.State == "changed" || len(o.Errors) > 0 {
-			id := ""
-			for _, c := range inv.Citations {
-				if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
-					id = " [" + c.ID + "]"
-					break
-				}
-			}
-			add(o.Title+" ("+o.State+"): "+strings.Join(o.Errors, "; "), id)
-		}
-		for _, note := range o.Notes {
-			lower := strings.ToLower(note)
-			if strings.Contains(lower, "truncat") || strings.Contains(lower, "incomplete") || strings.Contains(lower, "partial") {
-				add(note, "")
-			}
-		}
-	}
-	if sampled {
-		add("Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.", "")
-	}
-	for _, limitation := range inv.Limitations {
-		add(limitation, "")
-	}
-	if len(items) == 0 {
-		return ""
-	}
-	return "\n**Gaps and limits**\n" + strings.Join(items, "\n") + "\n"
+	return bundle.GapsSection(inv)
 }

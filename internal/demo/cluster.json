@@ -205,5 +205,71 @@
         }
       ]
     }
+  },
+  {
+    "ref": {
+      "kind": "statefulsets",
+      "namespace": "demo",
+      "name": "postgres",
+      "uid": "demo-sts-postgres"
+    },
+    "status": "Ready",
+    "summary": "Ready 1/1 | updated 1",
+    "details": {
+      "desired_replicas": 1,
+      "ready_replicas": 1,
+      "current_replicas": 1,
+      "updated_replicas": 1,
+      "service_name": "postgres"
+    }
+  },
+  {
+    "ref": {
+      "kind": "daemonsets",
+      "namespace": "demo",
+      "name": "node-agent",
+      "uid": "demo-ds-node-agent"
+    },
+    "status": "Ready",
+    "summary": "Ready 1/1 | unavailable 0",
+    "details": {
+      "desired_replicas": 1,
+      "ready_replicas": 1,
+      "unavailable": 0
+    }
+  },
+  {
+    "ref": {
+      "kind": "jobs",
+      "namespace": "demo",
+      "name": "db-migrate",
+      "uid": "demo-job-db-migrate"
+    },
+    "status": "Complete",
+    "summary": "Succeeded 1/1 | active 0 | failed 0",
+    "details": {
+      "completions": 1,
+      "active": 0,
+      "succeeded": 1,
+      "failed": 0
+    }
+  },
+  {
+    "ref": {
+      "kind": "endpointslices",
+      "namespace": "demo",
+      "name": "checkout-abc",
+      "uid": "demo-es-checkout"
+    },
+    "status": "Observed",
+    "summary": "Service checkout | endpoints 1 | ready 0/1 known in sample of 1 | ports 80/TCP",
+    "details": {
+      "service_name": "checkout",
+      "endpoint_count": 1,
+      "ready_count_sampled": 0,
+      "ready_condition_count_sampled": 1,
+      "sampled_endpoint_count": 1,
+      "endpoints_truncated": false
+    }
   }
 ]

@@ -216,6 +216,10 @@ type citationNarrativeBackend struct {
 
 const citationShapedLogText = "[E1] [E**2**] &#91;E3&#93; &lbrack;E4&rbrack; &#x5b;E5&#x5d; &amp;#91;E6&amp;#93;"
 
+func (b *citationNarrativeBackend) CollectInvestigation(ctx context.Context, target core.ResourceRef, container string, emit func(string)) *core.Investigation {
+	return b.CollectCrashLoop(ctx, target, container, emit)
+}
+
 func (b *citationNarrativeBackend) CollectCrashLoop(ctx context.Context, target core.ResourceRef, container string, emit func(string)) *core.Investigation {
 	capture := b.Backend.CollectCrashLoop(ctx, target, container, emit)
 	for index := range capture.Observations {
@@ -415,8 +419,13 @@ func TestInvestigateShortcutPreservesDraftAndChecksPod(t *testing.T) {
 		t.Fatal("investigate shortcut discarded prompt draft")
 	}
 	m.selected = &core.ResourceRef{Kind: "deployments", Name: "checkout", Namespace: "demo"}
+	runCommand(t, m, press(m, "i"))
+	if len(a.questions) != 2 || a.selections[1].Kind != "deployments" {
+		t.Fatal("investigate shortcut did not support selected deployment")
+	}
+	m.selected = &core.ResourceRef{Kind: "events", Name: "checkout.ev", Namespace: "demo"}
 	if cmd := press(m, "i"); cmd != nil || !strings.Contains(m.activity, "Select a pod") {
-		t.Fatal("non-pod shortcut lacks actionable guidance")
+		t.Fatal("unsupported kind shortcut lacks actionable guidance")
 	}
 }
 

@@ -279,9 +279,17 @@ func (m *Model) evidenceMouse(msg tea.MouseMsg) {
 }
 
 func (m *Model) investigateSelected() tea.Cmd {
-	if m.selected == nil || m.selected.Kind != "pods" {
-		m.activity = "Select a pod to investigate CrashLoopBackOff; other resources support ordinary questions."
+	if m.selected == nil {
+		m.activity = "Select a pod, deployment, statefulset, daemonset, job, service, or node to investigate."
 		return nil
 	}
-	return m.startQuestion("Investigate the selected pod and its current/previous logs", true)
+	switch m.selected.Kind {
+	case "pods":
+		return m.startQuestion("Investigate the selected pod and its current/previous logs", true)
+	case "deployments", "statefulsets", "daemonsets", "jobs", "services", "nodes":
+		return m.startQuestion("Investigate "+m.selected.Kind+"/"+m.selected.Name+" using captured evidence", true)
+	default:
+		m.activity = "Select a pod, deployment, statefulset, daemonset, job, service, or node to investigate."
+		return nil
+	}
 }

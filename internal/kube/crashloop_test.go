@@ -319,7 +319,7 @@ func TestCrashLoopDirectAndUnsupportedOwnerPaths(t *testing.T) {
 			b, fixture := newCrashFixture(t)
 			fixture.pod.OwnerReferences = []metav1.OwnerReference{controller("Deployment", "checkout", "uid-deployment")}
 			if mode == "unsupported-kind" {
-				fixture.pod.OwnerReferences[0].Kind = "StatefulSet"
+				fixture.pod.OwnerReferences[0].Kind = "CustomController"
 			} else if mode == "deployment-replaced" {
 				fixture.deployment.UID = "replacement-deployment"
 			}
