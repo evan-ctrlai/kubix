@@ -3,6 +3,24 @@ package core
 import "testing"
 
 func TestR11EvaluateInvestigationOutcomeUsabilityRules(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		status  OperationStatus
+	}{
+		{`{"reason":"too large", "omitted": true}`, StatusFailed},
+		{`{"events":[],"matched_count":0,"truncated":false}`, StatusCompleted},
+		{`{"events":[],"warning_count":2,"truncated":true,"omitted_count":2}`, StatusPartial},
+		{`{"services":[],"truncated":true}`, StatusPartial},
+		{`{"status":"Running","details":{"omitted":true}}`, StatusPartial},
+	} {
+		inv := NewKindInvestigation("namespace", "ctx", "apps", ResourceRef{})
+		o := Observation{Title: "Page", Source: "kubernetes/events", State: "sampled", Format: "json", Payload: tc.payload}
+		inv.AddObservation(o)
+		out := EvaluateInvestigationOutcome(inv)
+		if out.Status != tc.status || out.Usable != (tc.status != StatusFailed) || IsSourceObservationUsable(o) != out.Usable || (len(out.Gaps) > 0) != (tc.status != StatusCompleted) {
+			t.Errorf("%s: got %+v, want %s", tc.payload, out, tc.status)
+		}
+	}
 	t.Run("failure record alone is not usable", func(t *testing.T) {
 		inv := NewKindInvestigation("pod", "ctx", "ns", ResourceRef{Kind: "pods", Namespace: "ns", Name: "p"})
 		inv.AddObservation(Observation{Title: "Pod snapshot", Source: "kubernetes/pods", State: "unavailable", Format: "json", Errors: []string{"not found"}})

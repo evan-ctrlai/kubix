@@ -143,7 +143,7 @@ func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, conta
 		finalInstance = containerInstance(final, logCheckContainer)
 	}
 	containerUnverified := logCheckContainer != "" && (initialInstance == "" || finalInstance == "")
-	containerChanged := verified && logCheckContainer != "" && initialInstance != finalInstance
+	containerChanged := verified && !containerUnverified && initialInstance != finalInstance
 	if final == nil {
 		c.add(identity)
 		c.limit("The final pod identity read failed; log content was discarded because its resource identity could not be verified")
@@ -214,14 +214,15 @@ func (c *captureSession) collectPodAdaptiveContext(pod *corev1.Pod, actual core.
 		if qList == nil {
 			c.add(qObs)
 		} else {
-			quotas := make([]core.Resource, 0, len(qList.Items))
-			for i := range qList.Items {
+			quotas := make([]core.Resource, 0, min(len(qList.Items), 20))
+			for i := range min(len(qList.Items), 20) {
 				qRes, qStats := resourceQuotaResourceWithStats(&qList.Items[i])
 				c.addRedactStats(qStats)
 				quotas = append(quotas, qRes)
 			}
-			qObs.State, qObs.ResourceVersion = "sampled", qList.ResourceVersion
-			qObs.Payload = c.json(map[string]any{"quotas": quotas, "count": len(quotas)}, &qObs)
+			qObs.ResourceVersion = qList.ResourceVersion
+			more := qList.Continue != "" || len(qList.Items) > 20
+			c.page(&qObs, "quotas", quotas, len(quotas), more, map[string]any{"count": len(quotas)})
 			c.add(qObs)
 		}
 	}

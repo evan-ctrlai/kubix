@@ -45,6 +45,9 @@ type ToolResult struct {
 	Resources []Resource     `json:"resources"`
 	Data      map[string]any `json:"data"`
 	Errors    []string       `json:"errors"`
+	// ErrorSource identifies an object read before a tool failed. An empty
+	// UID means the read could not be tied to a single instance.
+	ErrorSource *ResourceRef `json:"-"`
 }
 
 func ErrorResult(tool, message string) ToolResult {

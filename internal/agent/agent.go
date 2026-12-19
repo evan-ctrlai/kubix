@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -107,6 +108,16 @@ func QuestionHistoryEntry(sanitized string) string {
 }
 
 func (i *Investigator) Ask(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
+	return i.ask(ctx, question, selected, false, onEvent)
+}
+
+// AskTarget treats a non-nil CLI target as required. A TUI selection in Ask
+// is contextual and the question may refer to a different workload.
+func (i *Investigator) AskTarget(ctx context.Context, question string, target *core.ResourceRef, onEvent func(string)) core.Answer {
+	return i.ask(ctx, question, target, target != nil, onEvent)
+}
+
+func (i *Investigator) ask(ctx context.Context, question string, selected *core.ResourceRef, explicit bool, onEvent func(string)) core.Answer {
 	question = SanitizeQuestion(question)
 	select {
 	case i.gate <- struct{}{}:
@@ -135,18 +146,31 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		return i.investigateServiceRouting(ctx, question, *selected, onEvent)
 	}
 	if _, ok := i.backend.(core.CrashLoopCollector); ok && crashLoopQuestion(question, selected) {
+		if explicit {
+			return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, explicit, nil)
+		}
 		return i.investigateQuestion(ctx, question, selected, onEvent)
 	}
-	if i.demo && i.model == nil {
-		return i.demoAnswer(ctx, question, selected, onEvent)
-	}
-	if i.model == nil {
+	if !i.demo && i.model == nil {
 		msg := "Resource browsing works without a model. To ask questions, restart with `--model-url http://localhost:8000/v1 --model YOUR_MODEL`, or try `kubix --demo`."
 		return core.Answer{
 			Question: question,
 			Text:     msg,
 			Outcome:  core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: "model endpoint not configured"},
 		}
+	}
+	if explicit && selected.Kind == "namespace" {
+		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, explicit, nil)
+	}
+	if explicit && selected.Kind != "nodes" && selected.Namespace == "" {
+		msg := "A namespace is required for this target; pass -n <namespace>."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Message: msg}}
+	}
+	if i.demo && i.model == nil {
+		if selected != nil && !explicit && (selected.Kind != "pods" || !selectedPattern.MatchString(strings.ToLower(question))) {
+			selected = nil
+		}
+		return i.demoAnswer(ctx, question, selected, onEvent)
 	}
 	resources := map[string]core.Resource{}
 	order := []string{}
@@ -193,29 +217,7 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 	}
 	calls := 0
 	seen := map[string]bool{}
-	preseedSelected := func() bool {
-		if selected == nil || !allowedKinds[selected.Kind] || selected.Name == "" || calls >= i.settings.MaxToolCalls {
-			return false
-		}
-		if selected.Kind != "nodes" && selected.Namespace == "" {
-			return false
-		}
-		argsMap := map[string]any{"kind": selected.Kind, "name": selected.Name}
-		if selected.Kind != "nodes" {
-			argsMap["namespace"] = selected.Namespace
-		}
-		rawArgs, _ := json.Marshal(argsMap)
-		sig := "get_resource" + canonicalJSON(string(rawArgs))
-		if seen[sig] {
-			return false
-		}
-		seen[sig] = true
-		calls++
-		onEvent(fmt.Sprintf("Inspecting selected %s…", oneLineLabel(selected.Name, 80)))
-		result := i.execute(ctx, "get_resource", string(rawArgs))
-		if selected.UID != "" && len(result.Resources) > 0 && result.Resources[0].Ref.UID != selected.UID {
-			result = core.ErrorResult("get_resource", "The selected resource was replaced since discovery; refresh the resource list before inspecting its replacement.")
-		}
+	record := func(result core.ToolResult) (string, []string) {
 		evidence = append(evidence, result)
 		for _, resource := range result.Resources {
 			key := resource.Ref.Key()
@@ -229,6 +231,24 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		for _, id := range sent {
 			visible[id] = true
 		}
+		return output, sent
+	}
+	preseedSelected := func() bool {
+		if selected == nil || !allowedKinds[selected.Kind] || selected.Name == "" || calls >= i.settings.MaxToolCalls {
+			return false
+		}
+		if selected.Kind != "nodes" && selected.Namespace == "" {
+			return false
+		}
+		rawArgs := selectedArgs(*selected)
+		sig := "get_resource" + canonicalJSON(rawArgs)
+		if seen[sig] {
+			return false
+		}
+		seen[sig] = true
+		calls++
+		onEvent(fmt.Sprintf("Inspecting selected %s…", oneLineLabel(selected.Name, 80)))
+		output, sent := record(i.readSelected(ctx, *selected, rawArgs))
 		citeHint := ""
 		if len(sent) > 0 {
 			citeHint = fmt.Sprintf(" Always include the exact citation [%s] in your reply (for example: 'Yes, %s is Running [%s].').", sent[0], oneLineLabel(selected.Name, 80), sent[0])
@@ -241,10 +261,20 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		}
 		return true
 	}
-	if selected != nil && mentionsSelectedName(question, selected.Name) {
-		preseedSelected()
+	if selected != nil && (explicit || mentionsSelectedName(question, selected.Name)) {
+		seeded := preseedSelected()
 		if ctx.Err() != nil {
 			return timedOut()
+		}
+		if explicit {
+			if !seeded {
+				return selectedFailure(question, core.ErrorResult("get_resource", "The requested target could not be inspected."))
+			}
+			if len(evidence[0].Errors) > 0 {
+				return selectedFailure(question, evidence[0])
+			}
+			ref := evidence[0].Resources[0].Ref
+			selected = &ref
 		}
 	}
 	for modelCall := range i.settings.MaxModelCalls {
@@ -284,8 +314,16 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 				return finish("The model returned no answer. Try a narrower question or check its tool-calling configuration.",
 					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model returned no answer"})
 			}
-			cited := citations(message.Content)
-			for id := range cited {
+			// Reject fabricated citations even beyond the display limit, but
+			// require grounding in the text the operator actually receives.
+			rendered := redact.Text(message.Content, 16000)
+			cited := citations(rendered)
+			allCited := cited
+			if rendered != message.Content {
+				allCited = citations(message.Content)
+				maps.Copy(allCited, cited)
+			}
+			for id := range allCited {
 				if !visible[id] {
 					return finish("The model cited resources it did not retrieve. Its answer was discarded; inspect the evidence and try again.",
 						core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model cited resources it did not retrieve"})
@@ -323,8 +361,8 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 				return finish("No Kubernetes evidence was retrieved.\n\n"+strings.Join(lines, "\n"),
 					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "no Kubernetes evidence was retrieved", Gaps: gapList})
 			}
-			if len(resources) > 0 && len(cited) == 0 {
-				partGaps := append([]string{"Model omitted citations; showing collected evidence summary"}, gapList...)
+			if len(resources) > 0 && (len(cited) == 0 || (explicit && !cited[refs[selected.Key()]])) {
+				partGaps := append([]string{"Model omitted required citations; showing collected evidence summary"}, gapList...)
 				return finish(uncitedEvidenceSummary(resources, order, refs, evidence),
 					core.OperationOutcome{Status: core.StatusPartial, Usable: true, Gaps: partGaps})
 			}
@@ -353,8 +391,7 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 			calls++
 			function := call.Function
 			if function.Name == "investigate_pod" {
-				result := i.investigateTool(ctx, question, selected, function.Arguments, onEvent, modelCall+1 < i.settings.MaxModelCalls)
-				return result
+				return i.investigateTool(ctx, question, selected, explicit, function.Arguments, onEvent, modelCall+1 < i.settings.MaxModelCalls)
 			}
 			signature := function.Name + canonicalJSON(function.Arguments)
 			var result core.ToolResult
@@ -367,21 +404,17 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 					name = "unsupported tool"
 				}
 				onEvent(fmt.Sprintf("Reading %s (%d/%d)…", name, calls, i.settings.MaxToolCalls))
-				result = i.execute(ctx, function.Name, function.Arguments)
-			}
-			evidence = append(evidence, result)
-			for _, resource := range result.Resources {
-				key := resource.Ref.Key()
-				if _, ok := refs[key]; !ok {
-					refs[key] = fmt.Sprintf("R%d", len(refs)+1)
-					order = append(order, key)
+				if explicit {
+					var conflict bool
+					result, conflict = i.executeForTarget(ctx, function.Name, function.Arguments, selected)
+					if conflict {
+						return selectedFailure(question, result)
+					}
+				} else {
+					result = i.execute(ctx, function.Name, function.Arguments)
 				}
-				resources[key] = resource
 			}
-			output, sent := encodeEvidence(result, refs)
-			for _, id := range sent {
-				visible[id] = true
-			}
+			output, _ := record(result)
 			messages = append(messages, Message{Role: "tool", ToolCallID: call.ID, Content: output})
 			if ctx.Err() != nil {
 				return timedOut()
@@ -439,6 +472,29 @@ func canonicalJSON(text string) string {
 	return string(encoded)
 }
 
+func selectedArgs(selected core.ResourceRef) string {
+	args := map[string]any{"kind": selected.Kind, "name": selected.Name}
+	if selected.Kind != "nodes" {
+		args["namespace"] = selected.Namespace
+	}
+	raw, _ := json.Marshal(args)
+	return string(raw)
+}
+
+func (i *Investigator) readSelected(ctx context.Context, selected core.ResourceRef, args string) core.ToolResult {
+	result, _ := i.executeForTarget(ctx, "get_resource", args, &selected)
+	if len(result.Errors) > 0 {
+		return core.ToolResult{Tool: result.Tool, Errors: result.Errors}
+	}
+	return result
+}
+
+func selectedFailure(question string, result core.ToolResult) core.Answer {
+	msg := "Could not inspect the selected resource. " + redact.Text(strings.Join(result.Errors, "; "), 1000)
+	return core.Answer{Question: question, Text: msg, Evidence: []core.ToolResult{result},
+		Outcome: core.OperationOutcome{Status: core.StatusFailed, Message: msg, Gaps: result.Errors}}
+}
+
 func (i *Investigator) demoAnswer(ctx context.Context, question string, selected *core.ResourceRef, emit func(string)) core.Answer {
 	lower := strings.ToLower(question)
 	kind := "pods"
@@ -449,38 +505,32 @@ func (i *Investigator) demoAnswer(ctx context.Context, question string, selected
 		}
 	}
 	emit("Exploring synthetic cluster…")
-	query, _ := json.Marshal(map[string]any{"kind": kind})
-	result := i.execute(ctx, "list_resources", string(query))
+	var result core.ToolResult
+	if selected != nil {
+		result = i.readSelected(ctx, *selected, selectedArgs(*selected))
+		if len(result.Errors) > 0 && ctx.Err() == nil {
+			return selectedFailure(question, result)
+		}
+	} else {
+		query, _ := json.Marshal(map[string]any{"kind": kind})
+		result = i.execute(ctx, "list_resources", string(query))
+	}
 	evidence := []core.ToolResult{result}
 	resources := append([]core.Resource(nil), result.Resources...)
 	var failing *core.Resource
 	for n := range resources {
-		if resources[n].Status == "CrashLoopBackOff" || resources[n].Status == "Unavailable" {
+		if selected != nil || resources[n].Status == "CrashLoopBackOff" || resources[n].Status == "Unavailable" {
 			failing = &resources[n]
 			break
 		}
 	}
-	if selected != nil && selected.Kind == "pods" && selectedPattern.MatchString(lower) {
-		query, _ = json.Marshal(map[string]any{"kind": "pods", "namespace": selected.Namespace, "name": selected.Name})
-		item := i.execute(ctx, "get_resource", string(query))
-		evidence = append(evidence, item)
-		if len(item.Resources) > 0 {
-			failing = &item.Resources[0]
-			found := false
-			for _, resource := range resources {
-				if resource.Ref.Key() == failing.Ref.Key() {
-					found = true
-				}
-			}
-			if !found {
-				resources = append(resources, *failing)
-			}
-		}
-	}
 	text := fmt.Sprintf("**Scripted demo.** Found %d %s in the synthetic cluster. Select a resource and press Enter for details. Ask ‘Why is checkout crashing?’ to try the investigation flow.", len(resources), kind)
+	if selected != nil && failing != nil {
+		text = fmt.Sprintf("**Scripted demo.** `%s` is %s.", failing.Ref.DisplayName(), failing.Status)
+	}
 	if failing != nil && failing.Ref.Kind == "pods" {
 		emit("Reading synthetic previous-container logs…")
-		query, _ = json.Marshal(map[string]any{"namespace": failing.Ref.Namespace, "pod": failing.Ref.Name, "previous": true})
+		query, _ := json.Marshal(map[string]any{"namespace": failing.Ref.Namespace, "pod": failing.Ref.Name, "previous": true})
 		logs := i.execute(ctx, "get_pod_logs", string(query))
 		evidence = append(evidence, logs)
 		logText, _ := logs.Data["logs"].(string)

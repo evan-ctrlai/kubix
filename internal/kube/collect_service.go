@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -47,6 +48,55 @@ type endpointAggregate struct {
 	rawReadyUnset          int
 	duplicatesDeduplicated int
 	conflictingDuplicates  int
+}
+
+func (a endpointAggregate) addReadiness(fields map[string]any) {
+	fields["ready_endpoints"] = a.effectiveReady
+	fields["raw_ready_true"] = a.rawReadyTrue
+	fields["raw_ready_false"] = a.rawReadyFalse
+	fields["raw_ready_unset"] = a.rawReadyUnset
+	fields["duplicate_endpoints_deduplicated"] = a.duplicatesDeduplicated
+	fields["conflicting_duplicate_endpoints"] = a.conflictingDuplicates
+	fields["counting_unit"] = "address_type + address + port/protocol"
+}
+
+type namedPort struct {
+	name     string
+	protocol corev1.Protocol
+}
+
+type servicePodSample struct {
+	matched, ready  int
+	portNumbers     map[int32]bool
+	portNames       map[namedPort]bool
+	portsIncomplete bool
+}
+
+func (s *servicePodSample) observe(pod *corev1.Pod, projected core.Resource) {
+	s.matched++
+	if podConditionTrue(pod.Status.Conditions, corev1.PodReady) {
+		s.ready++
+	}
+	if s.portsIncomplete || projected.Details["ports_truncated"] == true {
+		s.portsIncomplete = true
+		return
+	}
+	addPorts := func(ports []corev1.ContainerPort) {
+		for _, port := range ports {
+			s.portNumbers[port.ContainerPort] = true
+			if port.Name != "" {
+				s.portNames[namedPort{port.Name, cmp.Or(port.Protocol, corev1.ProtocolTCP)}] = true
+			}
+		}
+	}
+	for _, c := range pod.Spec.Containers {
+		addPorts(c.Ports)
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			addPorts(c.Ports)
+		}
+	}
 }
 
 func aggregateEndpointSlices(slices []*discoveryv1.EndpointSlice) endpointAggregate {
@@ -170,25 +220,24 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, svc.ResourceVersion
 	svcRes, svcStats := serviceResourceWithStats(svc)
-	svcCit := c.resourceWithStats(obs, svcRes, svcStats)
+	svcCit, retainedSvc := c.resourceWithStats(obs, svcRes, svcStats)
 	c.objectEvents("Service events", actual, namespace, svc.UID)
 
+	const pageLimit = 30
 	// Read Service-filtered EndpointSlices.
 	esSelectorMap := map[string]string{discoveryv1.LabelServiceName: svc.Name}
 	esSelector := equalitySelectorString(esSelectorMap)
-	esQuery := fmt.Sprintf("LIST endpointslices namespace=%s label_selector=%s limit=30", namespace, redactedEqualitySelectorString(esSelectorMap))
+	esQuery := fmt.Sprintf("LIST endpointslices namespace=%s label_selector=%s limit=%d", namespace, redactedEqualitySelectorString(esSelectorMap), pageLimit)
 	esList, esObs := captureRead(c, "Service EndpointSlices", "kubernetes/endpointslices", actual, esQuery, func(ctx context.Context) (*discoveryv1.EndpointSliceList, error) {
-		return b.client.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: esSelector, Limit: 30})
+		return b.client.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: esSelector, Limit: pageLimit})
 	})
 	esCoverage := coverageUnavailable
 	var esAgg endpointAggregate
-	var esCit core.EvidenceCitation
-	if esList == nil {
-		esCit = c.add(esObs)
-	} else {
-		matchedSlices := make([]*discoveryv1.EndpointSlice, 0, len(esList.Items))
-		slices := make([]core.Resource, 0, len(esList.Items))
-		for i := range esList.Items {
+	if esList != nil {
+		n := min(len(esList.Items), pageLimit)
+		matchedSlices := make([]*discoveryv1.EndpointSlice, 0, n)
+		slices := make([]core.Resource, 0, n)
+		for i := range n {
 			item := &esList.Items[i]
 			if item.Namespace != namespace || item.Labels[discoveryv1.LabelServiceName] != svc.Name {
 				continue
@@ -197,38 +246,35 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 			r, st := endpointSliceResourceWithStats(item)
 			c.addRedactStats(st)
 			slices = append(slices, r)
-			c.addResource(r)
 		}
 		esAgg = aggregateEndpointSlices(matchedSlices)
-		truncated := esList.Continue != "" || len(esList.Items) >= 30
+		truncated := esList.Continue != "" || len(esList.Items) > n
 		if svc.Spec.Type == corev1.ServiceTypeExternalName && len(matchedSlices) == 0 && !truncated {
 			esCoverage = coverageInapplicable
 		} else if truncated {
 			esCoverage = coverageSampled
-			c.limit("EndpointSlices list was bounded; additional slices may exist")
 		} else {
 			esCoverage = coverageComplete
 		}
-		esObs.State, esObs.ResourceVersion = "sampled", esList.ResourceVersion
-		esObs.Payload = c.json(map[string]any{
-			"endpointslices":                   slices,
-			"slice_count":                      len(slices),
-			"endpoint_count":                   esAgg.totalDistinct,
-			"ready_endpoints":                  esAgg.effectiveReady,
-			"raw_ready_true":                   esAgg.rawReadyTrue,
-			"raw_ready_false":                  esAgg.rawReadyFalse,
-			"raw_ready_unset":                  esAgg.rawReadyUnset,
-			"duplicate_endpoints_deduplicated": esAgg.duplicatesDeduplicated,
-			"conflicting_duplicate_endpoints":  esAgg.conflictingDuplicates,
-			"counting_unit":                    "address_type + address + port/protocol",
-			"coverage":                         esCoverage,
-			"truncated":                        truncated,
-		}, &esObs)
-		esCit = c.add(esObs)
+		esObs.ResourceVersion = esList.ResourceVersion
+		fields := map[string]any{"slice_count": len(slices), "endpoint_count": esAgg.totalDistinct, "coverage": esCoverage}
+		esAgg.addReadiness(fields)
+		retained := c.page(&esObs, "endpointslices", slices, len(slices), truncated, fields)
+		if retained == nil {
+			esCoverage = coverageUnavailable
+		}
+		for _, r := range retained {
+			c.addResource(r)
+		}
 	}
+	esCit := c.add(esObs)
 
 	// Read selector-matched Pods (unless selectorless).
-	var matchedPods []corev1.Pod
+	pods := servicePodSample{
+		portNumbers:     make(map[int32]bool),
+		portNames:       make(map[namedPort]bool),
+		portsIncomplete: retainedSvc.Details["ports"] == nil || retainedSvc.Details["ports_truncated"] == true,
+	}
 	podsCoverage := coverageUnavailable
 	var podsCit core.EvidenceCitation
 	if len(svc.Spec.Selector) == 0 {
@@ -237,46 +283,46 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 		podsCoverage = coverageInapplicable
 	} else {
 		podSelector := equalitySelectorString(svc.Spec.Selector)
-		podQuery := fmt.Sprintf("LIST pods namespace=%s label_selector=%s limit=30", namespace, redactedEqualitySelectorString(svc.Spec.Selector))
+		podQuery := fmt.Sprintf("LIST pods namespace=%s label_selector=%s limit=%d", namespace, redactedEqualitySelectorString(svc.Spec.Selector), pageLimit)
 		podList, podObs := captureRead(c, "Selector-matched Pods", "kubernetes/pods", actual, podQuery, func(ctx context.Context) (*corev1.PodList, error) {
-			return b.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: podSelector, Limit: 30})
+			return b.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: podSelector, Limit: pageLimit})
 		})
-		if podList == nil {
-			podsCit = c.add(podObs)
-		} else {
-			podResources := make([]core.Resource, 0, len(podList.Items))
-			readyPods := 0
-			for i := range podList.Items {
+		if podList != nil {
+			n := min(len(podList.Items), pageLimit)
+			podResources := make([]core.Resource, 0, n)
+			for i := range n {
 				item := &podList.Items[i]
 				if item.Namespace != namespace {
 					continue
 				}
-				matchedPods = append(matchedPods, *item)
-				if podReady(item) {
-					readyPods++
-				}
 				r, st := podResourceWithStats(item)
 				c.addRedactStats(st)
+				pods.observe(item, r)
 				podResources = append(podResources, r)
-				c.addResource(r)
 			}
-			truncated := podList.Continue != "" || len(podList.Items) >= 30
+			truncated := podList.Continue != "" || len(podList.Items) > n
 			if truncated {
 				podsCoverage = coverageSampled
-				c.limit("Selector-matched Pods page was bounded; additional matching pods may exist")
 			} else {
 				podsCoverage = coverageComplete
 			}
-			podObs.State, podObs.ResourceVersion = "sampled", podList.ResourceVersion
-			podObs.Payload = c.json(map[string]any{
-				"pods":          podResources,
-				"matched_count": len(matchedPods),
-				"ready_count":   readyPods,
+			podObs.ResourceVersion = podList.ResourceVersion
+			retained := c.page(&podObs, "pods", podResources, pods.matched, truncated, map[string]any{
+				"matched_count": pods.matched,
+				"ready_count":   pods.ready,
 				"coverage":      podsCoverage,
-				"truncated":     truncated,
-			}, &podObs)
-			podsCit = c.add(podObs)
+			})
+			if retained == nil {
+				podsCoverage = coverageUnavailable
+			}
+			if len(retained) < pods.matched {
+				pods.portsIncomplete = true
+			}
+			for _, r := range retained {
+				c.addResource(r)
+			}
 		}
+		podsCit = c.add(podObs)
 	}
 
 	// Deterministic routing analysis computed strictly from captured state and coverage.
@@ -287,7 +333,7 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	if podsCit.ObservationID != "" {
 		sourceObs["pods"] = podsCit.ObservationID
 	}
-	analysis := analyzeServiceRouting(svc, matchedPods, podsCoverage, esCoverage, esAgg, sourceObs)
+	analysis := analyzeServiceRouting(svc, pods, podsCoverage, esCoverage, esAgg, sourceObs)
 	analysisObs := core.Observation{
 		Title:  "Service routing analysis",
 		Source: "kubix/routing-analysis",
@@ -295,6 +341,9 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 		Query:  "Deterministic comparison of captured Service ports/selector, EndpointSlices, and Pods",
 		State:  "captured",
 		Format: "json",
+	}
+	if pods.matched > 0 && len(svc.Spec.Ports) > 0 {
+		analysisObs.Notes = []string{"Port declarations cover regular containers and init containers with restartPolicy Always. Named targets require matching protocols. Numeric targets can accept traffic without a declared port."}
 	}
 	analysisObs.Payload = c.json(analysis, &analysisObs)
 	c.add(analysisObs)
@@ -319,49 +368,35 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	return c.caseData
 }
 
-func podReady(pod *corev1.Pod) bool {
-	for _, cond := range pod.Status.Conditions {
-		if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
-func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage, esCoverage string, esAgg endpointAggregate, sourceObs map[string]string) map[string]any {
+func analyzeServiceRouting(svc *corev1.Service, pods servicePodSample, podsCoverage, esCoverage string, esAgg endpointAggregate, sourceObs map[string]string) map[string]any {
 	findings := []string{}
 	portMismatches := []map[string]any{}
 	podsCaptured := podsCoverage == coverageComplete || podsCoverage == coverageSampled
 	esCaptured := esCoverage == coverageComplete || esCoverage == coverageSampled
-	readyPods := 0
-	for i := range pods {
-		if podReady(&pods[i]) {
-			readyPods++
-		}
-	}
-
 	if len(svc.Spec.Selector) > 0 && podsCaptured {
-		if len(pods) == 0 {
+		if pods.matched == 0 {
 			if podsCoverage == coverageSampled {
 				findings = append(findings, "No Pods matched the Service selector in the inspected bounded sample (additional pages exist)")
 			} else {
 				findings = append(findings, "No Pods matched the Service selector")
 			}
-		} else if readyPods == 0 {
+		} else if pods.ready == 0 {
 			if podsCoverage == coverageSampled {
-				findings = append(findings, fmt.Sprintf("%d matching Pod(s) found in the inspected bounded sample, with 0 Ready (additional pages may exist)", len(pods)))
+				findings = append(findings, fmt.Sprintf("%d matching Pod(s) found in the inspected bounded sample, with 0 Ready (additional pages may exist)", pods.matched))
 			} else {
-				findings = append(findings, fmt.Sprintf("%d matching Pod(s) found, but 0 are Ready", len(pods)))
+				findings = append(findings, fmt.Sprintf("%d matching Pod(s) found, but 0 are Ready", pods.matched))
 			}
 		}
-		if len(pods) > 0 {
-			portMismatches = findTargetPortMismatches(svc.Spec.Ports, pods, podsCoverage)
+		if pods.portsIncomplete && len(svc.Spec.Ports) > 0 {
+			findings = append(findings, "Target ports could not be checked because Service or Pod details were omitted")
+		} else if pods.matched > 0 {
+			portMismatches = pods.targetPortMismatches(svc.Spec.Ports, podsCoverage)
 			for _, mm := range portMismatches {
+				finding := fmt.Sprintf("Service port %v targets %v. %s", mm["service_port"], mm["target_port"], mm["reason"])
 				if podsCoverage == coverageSampled {
-					findings = append(findings, fmt.Sprintf("Service port %v targets %v, which was not declared on any container in the inspected bounded Pod sample (unseen Pods outside this page may satisfy it)", mm["service_port"], mm["target_port"]))
-				} else {
-					findings = append(findings, fmt.Sprintf("Service port %v targets %v, which is not declared on any matching Pod container", mm["service_port"], mm["target_port"]))
+					finding += " (unseen Pods outside this page may satisfy it)"
 				}
+				findings = append(findings, finding)
 			}
 		}
 	}
@@ -395,7 +430,7 @@ func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage,
 			esCaptured &&
 			esAgg.effectiveReady > 0 &&
 			esAgg.conflictingDuplicates == 0 &&
-			(podsCoverage == coverageInapplicable || (podsCaptured && readyPods > 0))
+			(podsCoverage == coverageInapplicable || (podsCaptured && pods.ready > 0))
 	}
 
 	result := map[string]any{
@@ -411,68 +446,32 @@ func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage,
 		result["external_name"] = redact.Text(svc.Spec.ExternalName, 253)
 	}
 	if podsCaptured {
-		result["matched_pods"] = len(pods)
-		result["ready_pods"] = readyPods
+		result["matched_pods"] = pods.matched
+		result["ready_pods"] = pods.ready
 	}
 	if esCaptured {
 		result["total_endpoints"] = esAgg.totalDistinct
-		result["ready_endpoints"] = esAgg.effectiveReady
-		result["raw_ready_true"] = esAgg.rawReadyTrue
-		result["raw_ready_false"] = esAgg.rawReadyFalse
-		result["raw_ready_unset"] = esAgg.rawReadyUnset
-		result["duplicate_endpoints_deduplicated"] = esAgg.duplicatesDeduplicated
-		result["conflicting_duplicate_endpoints"] = esAgg.conflictingDuplicates
-		result["counting_unit"] = "address_type + address + port/protocol"
+		esAgg.addReadiness(result)
 	}
 	return result
 }
 
-func findTargetPortMismatches(svcPorts []corev1.ServicePort, pods []corev1.Pod, scope string) []map[string]any {
-	declaredNums := map[int32]bool{}
-	declaredNames := map[string]bool{}
-	anyDeclared := false
-	for _, pod := range pods {
-		for _, c := range pod.Spec.Containers {
-			for _, p := range c.Ports {
-				anyDeclared = true
-				declaredNums[p.ContainerPort] = true
-				if p.Name != "" {
-					declaredNames[p.Name] = true
-				}
-			}
-		}
-	}
-	scopeSuffix := "any matching Pod container"
+func (pods servicePodSample) targetPortMismatches(svcPorts []corev1.ServicePort, scope string) []map[string]any {
+	scopeSuffix := "any eligible container in the matching Pods"
 	if scope == coverageSampled {
-		scopeSuffix = "any container in the inspected bounded Pod sample"
-	}
-	if !anyDeclared {
-		// Containers may listen on ports without declaring containerPort in the Pod spec;
-		// only flag numeric/named mismatches when containers declare ports, or always flag
-		// named targetPorts that no inspected container declares.
-		mismatches := []map[string]any{}
-		for _, sp := range svcPorts {
-			if sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "" {
-				mismatches = append(mismatches, map[string]any{
-					"service_port": sp.Port,
-					"target_port":  sp.TargetPort.StrVal,
-					"scope":        scope,
-					"reason":       "named targetPort is not declared on " + scopeSuffix,
-				})
-			}
-		}
-		return mismatches
+		scopeSuffix = "any eligible container in the inspected bounded Pod sample"
 	}
 	mismatches := []map[string]any{}
 	for _, sp := range svcPorts {
 		tp := sp.TargetPort
 		if tp.Type == intstr.String && tp.StrVal != "" {
-			if !declaredNames[tp.StrVal] {
+			protocol := cmp.Or(sp.Protocol, corev1.ProtocolTCP)
+			if !pods.portNames[namedPort{tp.StrVal, protocol}] {
 				mismatches = append(mismatches, map[string]any{
 					"service_port": sp.Port,
-					"target_port":  tp.StrVal,
+					"target_port":  redact.Text(tp.StrVal, 63),
 					"scope":        scope,
-					"reason":       "named targetPort is not declared on " + scopeSuffix,
+					"reason":       fmt.Sprintf("The named targetPort is not declared for %s on %s", redact.Text(string(protocol), 63), scopeSuffix),
 				})
 			}
 			continue
@@ -481,12 +480,13 @@ func findTargetPortMismatches(svcPorts []corev1.ServicePort, pods []corev1.Pod, 
 		if portNum == 0 {
 			portNum = sp.Port
 		}
-		if !declaredNums[portNum] {
+		// A numeric listener need not declare containerPort.
+		if len(pods.portNumbers) > 0 && !pods.portNumbers[portNum] {
 			mismatches = append(mismatches, map[string]any{
 				"service_port": sp.Port,
 				"target_port":  strconv.Itoa(int(portNum)),
 				"scope":        scope,
-				"reason":       "numeric targetPort is not declared on " + scopeSuffix,
+				"reason":       "The numeric targetPort is not declared on " + scopeSuffix,
 			})
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (i *Investigator) Investigate(ctx context.Context, target core.ResourceRef,
 	if target.Kind == "pods" {
 		prompt = "Investigate this selected pod using its captured state and logs. Do not assume that it is restarting or that any earlier failure occurred."
 	}
-	return i.collectAndSummarize(ctx, prompt, target, container, onEvent, true, nil)
+	return i.collectAndSummarize(ctx, prompt, target, container, onEvent, true, false, nil)
 }
 
 func (i *Investigator) investigateQuestion(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
@@ -70,7 +71,7 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 	// Only a wholly contextual question may skip discovery. A pronoun in a
 	// later sentence must never override an explicitly named different workload.
 	if selected != nil && selected.Kind == "pods" && selectedPattern.MatchString(q) && len(words) == 0 {
-		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, nil)
+		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, false, nil)
 	}
 	onEvent("Finding the pod to investigate…")
 	result := i.execute(ctx, "list_resources", `{"kind":"pods","limit":100}`)
@@ -118,23 +119,25 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 	if result.Data["limited"] == true || result.Data["truncated"] == true {
 		limitations = append(limitations, "Target discovery examined one bounded page; other matching pods may exist. Select a precise pod if this is not the intended target.")
 	}
-	return i.collectAndSummarize(ctx, question, matches[0].Ref, "", onEvent, true, limitations)
+	return i.collectAndSummarize(ctx, question, matches[0].Ref, "", onEvent, true, false, limitations)
 }
 
-func (i *Investigator) investigateTool(ctx context.Context, question string, selected *core.ResourceRef, raw string, onEvent func(string), allowModel bool) core.Answer {
+func (i *Investigator) investigateTool(ctx context.Context, question string, selected *core.ResourceRef, explicit bool, raw string, onEvent func(string), allowModel bool) core.Answer {
 	args, err := decodeArguments("investigate_pod", raw)
 	if err != nil {
 		msg := "The model requested invalid investigation arguments. Select a pod and press i to investigate it."
 		return core.Answer{Question: SanitizeQuestion(question), Text: msg, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: msg}}
 	}
 	target := core.ResourceRef{Kind: "pods", Namespace: args.namespace, Name: args.name}
-	if selected != nil && selected.Kind == target.Kind && selected.Namespace == target.Namespace && selected.Name == target.Name {
-		target.UID = selected.UID
+	if selected != nil && sameResource(*selected, target) {
+		target = *selected
+	} else if explicit {
+		return selectedFailure(question, core.ErrorResult("investigate_pod", "The model requested a different investigation target."))
 	}
-	return i.collectAndSummarize(ctx, question, target, args.container, onEvent, allowModel, nil)
+	return i.collectAndSummarize(ctx, question, target, args.container, onEvent, allowModel, explicit, nil)
 }
 
-func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel bool, limitations []string) core.Answer {
+func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel, explicit bool, limitations []string) core.Answer {
 	question = SanitizeQuestion(question)
 	resourceCollector, hasResourceCollector := i.backend.(core.ResourceCollector)
 	crashCollector, hasCrashCollector := i.backend.(core.CrashLoopCollector)
@@ -179,6 +182,11 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 	if inv.FinishedAt.IsZero() {
 		inv.FinishedAt = time.Now().UTC()
 	}
+	assessment := bundle.AssessCapture(inv)
+	if explicit && ctx.Err() == nil && (assessment.Identity == bundle.IdentityReplaced ||
+		!sameResource(inv.Target, target) || (target.UID != "" && inv.Target.UID != target.UID)) {
+		return selectedFailure(question, core.ErrorResult("get_resource", "The selected resource identity changed during investigation."))
+	}
 	addFocusedCitations(inv)
 	invOutcome := core.EvaluateInvestigationOutcome(inv)
 	if ctx.Err() != nil {
@@ -197,7 +205,7 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		return core.Answer{Question: question, Text: text, Resources: inv.Resources, Investigation: inv, Outcome: outcome}
 	}
 	fallback := deterministicInvestigation(inv)
-	if reason := conservativeCaptureReason(inv); reason != "" {
+	if reason := captureGuardReason(inv, assessment); reason != "" {
 		return finish(reason+"\n\n"+fallback, invOutcome)
 	}
 	if i.model == nil || !allowModel {
@@ -207,7 +215,7 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		return finish("Model summary unavailable; showing the collected observations.\n\n"+fallback, *core.OutcomeFromContextErr(ctx.Err()))
 	}
 	payload, visible := encodeInvestigation(inv)
-	if !invOutcome.Usable || len(visible) == 0 || !hasCapturedPayload(inv) {
+	if !invOutcome.Usable || len(visible) == 0 {
 		return finish(fallback, invOutcome)
 	}
 	messages := []Message{{Role: "system", Content: investigationPrompt}, {Role: "user", Content: "Question: " + question + "\n\nCaptured evidence:\n" + payload}}
@@ -283,15 +291,6 @@ func captureResourceSafely(ctx context.Context, collector core.ResourceCollector
 	return collector.CollectInvestigation(ctx, target, container, onEvent)
 }
 
-func hasCapturedPayload(inv *core.Investigation) bool {
-	for _, o := range inv.Observations {
-		if o.Payload != "" && (o.State == "captured" || o.State == "sampled") {
-			return true
-		}
-	}
-	return false
-}
-
 func addFocusedCitations(inv *core.Investigation) {
 	bundle.AddFocusedCitations(inv)
 }
@@ -320,10 +319,15 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 	for _, limit := range inv.Limitations[:min(len(inv.Limitations), 12)] {
 		limits = append(limits, redact.Text(limit, 500))
 	}
-	obsByID := make(map[string]*core.Observation, len(inv.Observations))
+	obsByID := make(map[string]int, len(inv.Observations))
+	retained := make([]any, len(inv.Observations))
 	for idx := range inv.Observations {
 		o := &inv.Observations[idx]
-		obsByID[o.ID] = o
+		value, gap := o.RetainedEvidence()
+		if value != nil && o.Payload != "" && (o.State == "captured" || o.State == "sampled") {
+			obsByID[o.ID] = idx
+			retained[idx] = value
+		}
 		// Keep source identity and collection gaps even when no target fits. The
 		// immutable full payload remains in the capture, not repeated per field.
 		source := map[string]any{"id": o.ID, "title": o.Title, "source": o.Source, "ref": o.Ref, "captured_at": o.CapturedAt, "state": o.State, "query": o.Query, "format": o.Format}
@@ -336,8 +340,15 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 		if len(o.Errors) > 0 {
 			source["errors"] = o.Errors
 		}
-		if len(o.Notes) > 0 {
-			source["notes"] = o.Notes
+		notes := o.Notes
+		if n := slices.Index(notes, core.MorePagesNote); n >= 0 && strings.Contains(gap, core.MorePagesNote) {
+			notes = slices.Concat(notes[:n], notes[n+1:])
+		}
+		if len(notes) > 0 {
+			source["notes"] = notes
+		}
+		if gap != "" && len(o.Errors) == 0 {
+			source["gap"] = gap
 		}
 		sources = append(sources, source)
 	}
@@ -351,15 +362,14 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 	initOmittedDigits := len(strconv.Itoa(totalCitations))
 	entriesBytes := 0
 
-	parsedJSON := make(map[string]any, len(inv.Observations))
-	parsedOK := make(map[string]bool, len(inv.Observations))
 	logLines := make(map[string][]string, len(inv.Observations))
 
 	for _, c := range orderedCaptureCitations(inv) {
-		o := obsByID[c.ObservationID]
-		if o == nil || (o.State != "captured" && o.State != "sampled") {
+		idx, ok := obsByID[c.ObservationID]
+		if !ok {
 			continue
 		}
+		o := &inv.Observations[idx]
 		focused := c.JSONPointer != "" || c.LineStart > 0
 		if !focused && focusedSent[o.ID] {
 			// Narrow targets already carry the useful excerpts for this source.
@@ -371,19 +381,7 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 			if o.Format != "json" || c.LineStart != 0 || c.LineEnd != 0 {
 				continue
 			}
-			ok, seen := parsedOK[o.ID]
-			if !seen {
-				var root any
-				ok = json.Unmarshal([]byte(o.Payload), &root) == nil
-				parsedOK[o.ID] = ok
-				if ok {
-					parsedJSON[o.ID] = root
-				}
-			}
-			if !ok {
-				continue
-			}
-			val, found := core.ResolveJSONPointer(parsedJSON[o.ID], c.JSONPointer)
+			val, found := core.ResolveJSONPointer(retained[idx], c.JSONPointer)
 			if !found {
 				continue
 			}

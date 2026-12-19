@@ -17,7 +17,7 @@
     "controls_stripped": 0,
     "truncations": 0
   },
-  "summary_markdown": "**CrashLoop investigation · nightly-rollup-9f4c2**\n\n**Captured observations**\n- At capture, pod `nightly-rollup-9f4c2` was **OOMKilled**. [E9]\n- Container `worker` has 3 restarts [E13]; current termination: OOMKilled [E15] (exit 137) [E16]; memory limit: 128Mi [E19].\n- Node `node-mem-01` was **Ready** (CPU 4 | memory 16Gi). [E29] [E30]\n- Node condition `MemoryPressure=True` (KubeletHasInsufficientMemory). [E36]\n- Previous logs · worker report: `2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit`. [E38]\n- Current logs · worker report: `2026-12-17T11:57:00Z INFO loading partition 2026-12-17`. [E39]\n- Captured owning Job `nightly-rollup-20261217`: Succeeded 0/1 | active 0 | failed 3. [E21]\n- Captured owning CronJob `nightly-rollup`: Schedule 0 2 * * * | active 0. [E27]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "summary_markdown": "**CrashLoop investigation · nightly-rollup-9f4c2**\n\n**Captured observations**\n- At capture, pod `nightly-rollup-9f4c2` was **OOMKilled**. [E9]\n- Container `worker` has 3 restarts [E14]; current termination: OOMKilled [E16] (exit 137) [E17]; memory limit: 128Mi [E20].\n- Node `node-mem-01` was **Ready** (CPU 4 | memory 16Gi). [E31] [E32]\n- Node condition `MemoryPressure=True` (KubeletHasInsufficientMemory). [E38]\n- Previous logs · worker report: `2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit`. [E40]\n- Current logs · worker report: `2026-12-17T11:57:00Z INFO loading partition 2026-12-17`. [E41]\n- Captured owning Job `nightly-rollup-20261217`: Succeeded 0/1 | active 0 | failed 3. [E22]\n- Captured owning CronJob `nightly-rollup`: Schedule 0 2 * * * | active 0. [E28]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
   "investigation": {
     "id": "pod-golden-oomkilled",
     "kind": "pod",
@@ -43,6 +43,15 @@
         "summary": "Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled",
         "details": {
           "conditions": [],
+          "container_status": {
+            "expected": 1,
+            "init_ready_or_completed": 0,
+            "regular_expected": 1,
+            "regular_ready": 0,
+            "regular_reported": 1,
+            "reported": 1,
+            "restarts": 3
+          },
           "containers": [
             {
               "has_liveness_probe": false,
@@ -231,7 +240,7 @@
         "state": "captured",
         "query": "GET pod namespace=batch name=nightly-rollup-9f4c2 expected_uid=uid-pod-oom",
         "format": "json",
-        "payload": "{\"ref\":{\"kind\":\"pods\",\"namespace\":\"batch\",\"name\":\"nightly-rollup-9f4c2\",\"uid\":\"uid-pod-oom\"},\"status\":\"OOMKilled\",\"summary\":\"Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/rollup:1.9.0\",\"kind\":\"regular\",\"last_state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}},\"name\":\"worker\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"},\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"}},\"restart_count\":3,\"state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}}}],\"created_at\":\"2026-12-17T11:45:00Z\",\"generation\":0,\"labels\":{\"job-name\":\"nightly-rollup-20261217\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"node-mem-01\",\"owners\":[{\"controller\":true,\"kind\":\"Job\",\"name\":\"nightly-rollup-20261217\",\"uid\":\"uid-job-rollup\"}],\"phase\":\"Failed\",\"reason\":\"\",\"restart_policy\":\"OnFailure\"}}",
+        "payload": "{\"ref\":{\"kind\":\"pods\",\"namespace\":\"batch\",\"name\":\"nightly-rollup-9f4c2\",\"uid\":\"uid-pod-oom\"},\"status\":\"OOMKilled\",\"summary\":\"Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled\",\"details\":{\"conditions\":[],\"container_status\":{\"expected\":1,\"init_ready_or_completed\":0,\"regular_expected\":1,\"regular_ready\":0,\"regular_reported\":1,\"reported\":1,\"restarts\":3},\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/rollup:1.9.0\",\"kind\":\"regular\",\"last_state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}},\"name\":\"worker\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"},\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"}},\"restart_count\":3,\"state\":{\"terminated\":{\"exit_code\":137,\"finished_at\":\"2026-12-17T11:57:00Z\",\"message\":\"\",\"reason\":\"OOMKilled\",\"signal\":0,\"started_at\":\"2026-12-17T11:45:00Z\"}}}],\"created_at\":\"2026-12-17T11:45:00Z\",\"generation\":0,\"labels\":{\"job-name\":\"nightly-rollup-20261217\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"node-mem-01\",\"owners\":[{\"controller\":true,\"kind\":\"Job\",\"name\":\"nightly-rollup-20261217\",\"uid\":\"uid-job-rollup\"}],\"phase\":\"Failed\",\"reason\":\"\",\"restart_policy\":\"OnFailure\"}}",
         "notes": [
           "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded"
         ]
@@ -291,7 +300,7 @@
         "state": "sampled",
         "query": "LIST events namespace=batch field_selector=involvedObject.uid=uid-pod-oom limit=30",
         "format": "json",
-        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"batch\",\"name\":\"oom-ev-1\",\"uid\":\"uid-ev-oom\"},\"status\":\"Warning\",\"summary\":\"OOMKilling: Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"details\":{\"count\":3,\"created_at\":\"2026-12-17T11:57:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"nightly-rollup-9f4c2\",\"namespace\":\"batch\",\"uid\":\"uid-pod-oom\"},\"last_timestamp\":\"2026-12-17T11:57:00Z\",\"message\":\"Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"reason\":\"OOMKilling\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-oom\",\"truncated\":false}",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"batch\",\"name\":\"oom-ev-1\",\"uid\":\"uid-ev-oom\"},\"status\":\"Warning\",\"summary\":\"OOMKilling: Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"details\":{\"count\":3,\"created_at\":\"2026-12-17T11:57:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"nightly-rollup-9f4c2\",\"namespace\":\"batch\",\"uid\":\"uid-pod-oom\"},\"last_timestamp\":\"2026-12-17T11:57:00Z\",\"message\":\"Memory cgroup out of memory: Killed process 42 (worker) total-vm:256000kB\",\"reason\":\"OOMKilling\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-oom\",\"truncated\":false,\"warning_count\":1}",
         "notes": [
           "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
         ]
@@ -444,162 +453,174 @@
       {
         "id": "E13",
         "observation_id": "O1",
+        "label": "Pod snapshot · container status",
+        "json_pointer": "/details/container_status"
+      },
+      {
+        "id": "E14",
+        "observation_id": "O1",
         "label": "Pod snapshot · restart count",
         "json_pointer": "/details/containers/0/restart_count"
       },
       {
-        "id": "E14",
+        "id": "E15",
         "observation_id": "O1",
         "label": "Pod snapshot · ready",
         "json_pointer": "/details/containers/0/ready"
       },
       {
-        "id": "E15",
+        "id": "E16",
         "observation_id": "O1",
         "label": "Pod snapshot · reason",
         "json_pointer": "/details/containers/0/state/terminated/reason"
       },
       {
-        "id": "E16",
+        "id": "E17",
         "observation_id": "O1",
         "label": "Pod snapshot · exit code",
         "json_pointer": "/details/containers/0/state/terminated/exit_code"
       },
       {
-        "id": "E17",
+        "id": "E18",
         "observation_id": "O1",
         "label": "Pod snapshot · reason",
         "json_pointer": "/details/containers/0/last_state/terminated/reason"
       },
       {
-        "id": "E18",
+        "id": "E19",
         "observation_id": "O1",
         "label": "Pod snapshot · exit code",
         "json_pointer": "/details/containers/0/last_state/terminated/exit_code"
       },
       {
-        "id": "E19",
+        "id": "E20",
         "observation_id": "O1",
         "label": "Pod snapshot · memory",
         "json_pointer": "/details/containers/0/resources/limits/memory"
       },
       {
-        "id": "E20",
+        "id": "E21",
         "observation_id": "O2",
         "label": "Job owner · status",
         "json_pointer": "/status"
       },
       {
-        "id": "E21",
+        "id": "E22",
         "observation_id": "O2",
         "label": "Job owner · summary",
         "json_pointer": "/summary"
       },
       {
-        "id": "E22",
+        "id": "E23",
         "observation_id": "O2",
         "label": "Job owner · owners",
         "json_pointer": "/details/owners"
       },
       {
-        "id": "E23",
+        "id": "E24",
         "observation_id": "O2",
         "label": "Job owner · succeeded",
         "json_pointer": "/details/succeeded"
       },
       {
-        "id": "E24",
+        "id": "E25",
         "observation_id": "O2",
         "label": "Job owner · failed",
         "json_pointer": "/details/failed"
       },
       {
-        "id": "E25",
+        "id": "E26",
         "observation_id": "O2",
         "label": "Job owner · completions",
         "json_pointer": "/details/completions"
       },
       {
-        "id": "E26",
+        "id": "E27",
         "observation_id": "O3",
         "label": "CronJob owner · status",
         "json_pointer": "/status"
       },
       {
-        "id": "E27",
+        "id": "E28",
         "observation_id": "O3",
         "label": "CronJob owner · summary",
         "json_pointer": "/summary"
       },
       {
-        "id": "E28",
+        "id": "E29",
+        "observation_id": "O4",
+        "label": "Pod events · warning count",
+        "json_pointer": "/warning_count"
+      },
+      {
+        "id": "E30",
         "observation_id": "O4",
         "label": "Pod events · summary",
         "json_pointer": "/events/0/summary"
       },
       {
-        "id": "E29",
+        "id": "E31",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · status",
         "json_pointer": "/status"
       },
       {
-        "id": "E30",
+        "id": "E32",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · summary",
         "json_pointer": "/summary"
       },
       {
-        "id": "E31",
+        "id": "E33",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · unschedulable",
         "json_pointer": "/details/unschedulable"
       },
       {
-        "id": "E32",
+        "id": "E34",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · status",
         "json_pointer": "/details/conditions/0/status"
       },
       {
-        "id": "E33",
+        "id": "E35",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · reason",
         "json_pointer": "/details/conditions/0/reason"
       },
       {
-        "id": "E34",
+        "id": "E36",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · message",
         "json_pointer": "/details/conditions/0/message"
       },
       {
-        "id": "E35",
+        "id": "E37",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · status",
         "json_pointer": "/details/conditions/1/status"
       },
       {
-        "id": "E36",
+        "id": "E38",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · reason",
         "json_pointer": "/details/conditions/1/reason"
       },
       {
-        "id": "E37",
+        "id": "E39",
         "observation_id": "O5",
         "label": "Assigned Node · node-mem-01 · message",
         "json_pointer": "/details/conditions/1/message"
       },
       {
-        "id": "E38",
+        "id": "E40",
         "observation_id": "O7",
         "label": "Previous logs · worker · line 2",
         "line_start": 2,
         "line_end": 2
       },
       {
-        "id": "E39",
+        "id": "E41",
         "observation_id": "O8",
         "label": "Current logs · worker · line 1",
         "line_start": 1,

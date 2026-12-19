@@ -38,12 +38,9 @@ type turn struct {
 type Model struct {
 	rootCtx                                                                    context.Context
 	contexts                                                                   []ContextChoice
-	contextScopes                                                              map[string]SessionScope
 	openSession                                                                SessionOpener
-	openNamespace                                                              NamespaceSessionOpener
-	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch              bool
+	contextMenu, namespaceMenu, switching                                      bool
 	contextChoice                                                              int
-	pendingSwitchIndex                                                         int
 	pendingSwitchScope                                                         SessionScope
 	namespaceInput                                                             textinput.Model
 	namespaceChoices                                                           []string
@@ -381,12 +378,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	// Blink messages still belong to the active text input, without stealing focus.
-	var cmd tea.Cmd
+	// Route asynchronous paste and blink messages to the active input.
 	if m.namespaceMenu {
-		m.namespaceInput, cmd = m.namespaceInput.Update(msg)
-		return m, cmd
+		return m, m.updateNamespaceInput(msg)
 	}
+	var cmd tea.Cmd
 	m.prompt, cmd = m.prompt.Update(msg)
 	return m, cmd
 }

@@ -219,6 +219,10 @@ func scenarioCrashLoop() goldenScenario {
 }
 
 func scenarioOOMKilled() goldenScenario {
+	return oomKilledScenario(0, "", false)
+}
+
+func oomKilledScenario(completedInit int, initReason string, cordoned bool) goldenScenario {
 	const ns = "batch"
 	tCreated := metav1.NewTime(time.Date(2026, 12, 17, 11, 45, 0, 0, time.UTC))
 	tTerm := metav1.NewTime(time.Date(2026, 12, 17, 11, 57, 0, 0, time.UTC))
@@ -263,6 +267,14 @@ func scenarioOOMKilled() goldenScenario {
 					}},
 				},
 			}
+			for i := range completedInit {
+				name := fmt.Sprintf("setup-%d", i)
+				pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Name: name, Image: "init:1"})
+				pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{
+					Name: name, Ready: true,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: initReason, ExitCode: 0}},
+				})
+			}
 			job := &batchv1.Job{
 				TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
 				ObjectMeta: metav1.ObjectMeta{
@@ -288,6 +300,7 @@ func scenarioOOMKilled() goldenScenario {
 					Name: "node-mem-01", UID: "uid-node-mem-01", ResourceVersion: "513",
 					CreationTimestamp: tCreated,
 				},
+				Spec: corev1.NodeSpec{Unschedulable: cordoned},
 				Status: corev1.NodeStatus{
 					Capacity:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("16Gi"), corev1.ResourcePods: resource.MustParse("110")},
 					Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3800m"), corev1.ResourceMemory: resource.MustParse("15Gi"), corev1.ResourcePods: resource.MustParse("110")},
@@ -334,6 +347,89 @@ func scenarioOOMKilled() goldenScenario {
 				}
 			}
 		},
+	}
+}
+
+func TestCompletedInitDoesNotDisplaceOOMDiagnostics(t *testing.T) {
+	for _, reason := range []string{"Completed", ""} {
+		t.Run("reason="+reason, func(t *testing.T) {
+			checkOOMDiagnostics(t, oomKilledScenario(3, reason, true))
+		})
+	}
+}
+
+func checkOOMDiagnostics(t *testing.T, sc goldenScenario) {
+	t.Helper()
+	inv := sc.build(t).CollectInvestigation(context.Background(), sc.target, "", nil)
+	b := bundle.Build(inv, goldenKubixVersion, false)
+	_, body, ok := strings.Cut(bundle.RenderMarkdown(b, false), "**Captured observations**\n")
+	facts, _, _ := strings.Cut(body, "\n\n")
+	if !ok || strings.Count(facts, "\n") >= 8 {
+		t.Fatalf("expected bounded captured observations:\n%s", facts)
+	}
+	const fatal = "2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit"
+	for _, tc := range []struct {
+		label, claim, pointer string
+		want                  any
+	}{
+		{"3 restarts reported", "3/3 reporting init containers were ready or completed.", "/details/container_status", float64(3)},
+		{"Container `worker`", "OOMKilled", "/details/containers/0/state/terminated/reason", "OOMKilled"},
+		{"Container `worker`", "(exit 137)", "/details/containers/0/state/terminated/exit_code", float64(137)},
+		{"is cordoned", "(`unschedulable=true`).", "/details/unschedulable", true},
+		{"MemoryPressure=True", "(KubeletHasInsufficientMemory).", "/details/conditions/1/reason", "KubeletHasInsufficientMemory"},
+		{"Previous logs · worker", "`" + fatal + "`.", "", fatal},
+	} {
+		var id string
+		for line := range strings.SplitSeq(facts, "\n") {
+			if _, tail, found := strings.Cut(line, tc.claim+" ["); found && strings.Contains(line, tc.label) {
+				id, _, _ = strings.Cut(tail, "]")
+				break
+			}
+		}
+		o, c, found := b.Investigation.ResolveCitation(id)
+		if !found || c.JSONPointer != tc.pointer {
+			t.Errorf("missing or wrong citation for %q (%s):\n%s", tc.label, tc.claim, facts)
+			continue
+		}
+		if tc.pointer == "" {
+			if o.Title != tc.label || o.Source != "kubernetes/pods/log" || c.LineStart != 2 || c.LineEnd != 2 ||
+				strings.Split(o.Payload, "\n")[c.LineStart-1] != tc.want {
+				t.Errorf("wrong log source or line: %s %+v", o.Title, c)
+			}
+			continue
+		}
+		value, _ := core.JSONPointerValue(o.Payload, c.JSONPointer)
+		switch tc.pointer {
+		case "/details/container_status":
+			value, _ = core.ResolveJSONPointer(value, "/restarts")
+		case "/details/conditions/1/reason":
+			kind, _ := core.JSONPointerValue(o.Payload, "/details/conditions/1/type")
+			status, _ := core.JSONPointerValue(o.Payload, "/details/conditions/1/status")
+			if kind != "MemoryPressure" || status != "True" {
+				t.Errorf("cited condition was %v=%v", kind, status)
+			}
+		}
+		if value != tc.want {
+			t.Errorf("%s for %q resolved to %v, want %v", id, tc.label, value, tc.want)
+		}
+	}
+}
+
+func TestCompletedInitUsesRemainingContainerAllowance(t *testing.T) {
+	sc := oomKilledScenario(4, "Completed", false)
+	inv := sc.build(t).CollectInvestigation(context.Background(), sc.target, "", nil)
+	podOnly := core.NewInvestigation(inv.Context, inv.Namespace, sc.target)
+	podOnly.AddObservation(inv.Observations[0])
+	md := bundle.RenderMarkdown(bundle.Build(podOnly, goldenKubixVersion, false), false)
+	for _, name := range []string{"worker", "setup-0", "setup-1", "setup-2"} {
+		_, rest, ok := strings.Cut(md, "`"+name+"`")
+		if !ok {
+			t.Fatalf("missing or out-of-order container %q", name)
+		}
+		md = rest
+	}
+	if strings.Contains(md, "`setup-3`") {
+		t.Fatal("completed init containers exceeded the four-container allowance")
 	}
 }
 
@@ -719,6 +815,9 @@ func scenarioNamespaceSnapshot() goldenScenario {
 		verifyInv: func(t *testing.T, b bundle.Bundle, jsonStr, mdStr string) {
 			if bundle.IsHealthyCapture(b.Investigation) {
 				t.Errorf("namespace snapshot must not be reported healthy")
+			}
+			if out := b.Investigation.Outcome; out == nil || out.Status != core.StatusPartial || !out.Usable || len(out.Gaps) != 1 || !strings.Contains(out.Gaps[0], "Namespace Services") {
+				t.Errorf("20 of 21 Services retained without a usable partial outcome: %+v", out)
 			}
 			for _, want := range []string{
 				"**Top findings:** 1 unhealthy Pod(s) · 1 degraded Deployment(s) · Services truncated (20/21 retained)",

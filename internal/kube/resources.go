@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -70,33 +71,93 @@ func resourceQuantities(list corev1.ResourceList) map[string]any {
 	return result
 }
 
-func containerDetails(spec corev1.PodSpec, status *corev1.PodStatus) []any {
-	result := []any{}
-	var regularStatuses, initStatuses []corev1.ContainerStatus
-	if status != nil {
-		regularStatuses = status.ContainerStatuses
-		initStatuses = status.InitContainerStatuses
+const (
+	maxContainersPerGroup = 20
+	maxContainerDetails   = 30
+	maxProjectedPorts     = 20
+)
+
+type podContainers struct {
+	core.ContainerTotals
+	regular, init                                   map[string]*corev1.ContainerStatus
+	waiting                                         string
+	crash, oom, lastOOM, failedExit, portsTruncated bool
+}
+
+func containerDetailLimits(spec *corev1.PodSpec) (int, int) {
+	regular := min(len(spec.Containers), maxContainersPerGroup, maxContainerDetails)
+	return regular, min(len(spec.InitContainers), maxContainersPerGroup, maxContainerDetails-regular)
+}
+
+func inspectPodContainers(pod *corev1.Pod) podContainers {
+	var result podContainers
+	inspect := func(specs []corev1.Container, statuses []corev1.ContainerStatus, limit int, init bool) map[string]*corev1.ContainerStatus {
+		byName := make(map[string]*corev1.ContainerStatus, len(statuses))
+		for i := range statuses {
+			byName[statuses[i].Name] = &statuses[i]
+		}
+		result.Expected += len(specs)
+		for i, c := range specs {
+			if len(c.Ports) > maxProjectedPorts || (i >= limit && len(c.Ports) > 0) {
+				result.portsTruncated = true
+			}
+			state := byName[c.Name]
+			if state == nil {
+				continue
+			}
+			term := state.State.Terminated
+			result.failedExit = result.failedExit || (term != nil && term.ExitCode != 0)
+			if w := state.State.Waiting; w != nil {
+				if result.waiting == "" {
+					result.waiting = w.Reason
+				}
+				result.crash = result.crash || w.Reason == "CrashLoopBackOff"
+			}
+			result.oom = result.oom || (term != nil && term.Reason == "OOMKilled")
+			last := state.LastTerminationState.Terminated
+			result.lastOOM = result.lastOOM || (last != nil && last.Reason == "OOMKilled")
+			// Keep diagnostics, but an invalid counter cannot offset real restarts.
+			if state.RestartCount < 0 {
+				continue
+			}
+			result.Reported++
+			result.Restarts += int64(state.RestartCount)
+			if init {
+				if state.Ready || (term != nil && term.ExitCode == 0) {
+					result.InitReadyOrCompleted++
+				}
+			} else if state.Ready {
+				result.RegularReady++
+			}
+		}
+		return byName
+	}
+	regular, init := containerDetailLimits(&pod.Spec)
+	result.regular = inspect(pod.Spec.Containers, pod.Status.ContainerStatuses, regular, false)
+	result.RegularExpected, result.RegularReported = result.Expected, result.Reported
+	result.init = inspect(pod.Spec.InitContainers, pod.Status.InitContainerStatuses, init, true)
+	return result
+}
+
+func containerDetails(spec corev1.PodSpec, status *podContainers) []any {
+	regular, init := containerDetailLimits(&spec)
+	result := make([]any, 0, regular+init)
+	if status == nil {
+		status = &podContainers{}
 	}
 	groups := []struct {
-		kind     string
-		specs    []corev1.Container
-		statuses []corev1.ContainerStatus
+		kind   string
+		specs  []corev1.Container
+		states map[string]*corev1.ContainerStatus
 	}{
-		{"regular", spec.Containers, regularStatuses},
-		{"init", spec.InitContainers, initStatuses},
+		{"regular", spec.Containers[:regular], status.regular},
+		{"init", spec.InitContainers[:init], status.init},
 	}
 	for _, group := range groups {
-		states := map[string]corev1.ContainerStatus{}
-		for _, item := range group.statuses {
-			states[item.Name] = item
-		}
-		for _, item := range group.specs[:min(len(group.specs), 20)] {
+		for _, item := range group.specs {
 			ports := []any{}
-			for _, port := range item.Ports[:min(len(item.Ports), 20)] {
-				protocol := port.Protocol
-				if protocol == "" {
-					protocol = corev1.ProtocolTCP
-				}
+			for _, port := range item.Ports[:min(len(item.Ports), maxProjectedPorts)] {
+				protocol := cmp.Or(port.Protocol, corev1.ProtocolTCP)
 				ports = append(ports, map[string]any{"name": port.Name, "container_port": port.ContainerPort, "protocol": protocol})
 			}
 			entry := map[string]any{
@@ -106,18 +167,21 @@ func containerDetails(spec corev1.PodSpec, status *corev1.PodStatus) []any {
 				"has_liveness_probe": item.LivenessProbe != nil, "has_readiness_probe": item.ReadinessProbe != nil,
 				"has_startup_probe": item.StartupProbe != nil,
 			}
-			if status != nil {
-				if state, ok := states[item.Name]; ok {
-					entry["ready"] = state.Ready
+			if group.kind == "init" && item.RestartPolicy != nil {
+				entry["restart_policy"] = string(*item.RestartPolicy)
+			}
+			if state := group.states[item.Name]; state != nil {
+				entry["ready"] = state.Ready
+				if state.RestartCount >= 0 {
 					entry["restart_count"] = state.RestartCount
-					entry["state"] = containerState(state.State)
-					entry["last_state"] = containerState(state.LastTerminationState)
 				}
+				entry["state"] = containerState(state.State)
+				entry["last_state"] = containerState(state.LastTerminationState)
 			}
 			result = append(result, entry)
 		}
 	}
-	return result[:min(len(result), 30)]
+	return result
 }
 
 func podResource(pod *corev1.Pod) core.Resource {
@@ -133,56 +197,19 @@ func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 	if pod.Status.Reason != "" {
 		status = pod.Status.Reason
 	}
-	regularByName := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
-	for _, item := range pod.Status.ContainerStatuses {
-		regularByName[item.Name] = item
-	}
-	initByName := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
-	for _, item := range pod.Status.InitContainerStatuses {
-		initByName[item.Name] = item
-	}
-	waiting, crash, oom, lastOOM, restarts := "", false, false, false, int32(0)
-	regularReported, initReported, ready := 0, 0, 0
-	recordStatus := func(item corev1.ContainerStatus) {
-		restarts += item.RestartCount
-		if item.State.Waiting != nil {
-			if waiting == "" {
-				waiting = item.State.Waiting.Reason
-			}
-			crash = crash || item.State.Waiting.Reason == "CrashLoopBackOff"
-		}
-		oom = oom || (item.State.Terminated != nil && item.State.Terminated.Reason == "OOMKilled")
-		lastOOM = lastOOM || (item.LastTerminationState.Terminated != nil && item.LastTerminationState.Terminated.Reason == "OOMKilled")
-	}
-	for _, c := range pod.Spec.Containers {
-		if item, ok := regularByName[c.Name]; ok {
-			regularReported++
-			if item.Ready {
-				ready++
-			}
-			recordStatus(item)
-		}
-	}
-	for _, c := range pod.Spec.InitContainers {
-		if item, ok := initByName[c.Name]; ok {
-			initReported++
-			recordStatus(item)
-		}
-	}
-	if crash {
+	containers := inspectPodContainers(pod)
+	if containers.crash {
 		status = "CrashLoopBackOff"
-	} else if waiting != "" {
-		status = waiting
-	} else if oom {
+	} else if containers.waiting != "" {
+		status = containers.waiting
+	} else if containers.oom {
 		status = "OOMKilled"
 	}
 	node := pod.Spec.NodeName
 	if node == "" {
 		node = "-"
 	}
-	regularTotal := len(pod.Spec.Containers)
-	allTotal := regularTotal + len(pod.Spec.InitContainers)
-	allReported := regularReported + initReported
+	regularTotal, regularReported, ready := containers.RegularExpected, containers.RegularReported, containers.RegularReady
 	var readyPart string
 	switch {
 	case regularReported == regularTotal:
@@ -192,17 +219,21 @@ func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 	default:
 		readyPart = fmt.Sprintf("Ready %d/%d reported (of %d)", ready, regularReported, regularTotal)
 	}
-	var restartsPart string
-	switch {
-	case allReported == allTotal:
-		restartsPart = fmt.Sprintf("restarts %d", restarts)
-	case allReported == 0:
-		restartsPart = "restarts unknown"
-	default:
-		restartsPart = fmt.Sprintf("restarts %d (partial: %d/%d reported)", restarts, allReported, allTotal)
+	totals := map[string]any{
+		"expected": containers.Expected, "reported": containers.Reported,
+		"regular_expected": regularTotal, "regular_reported": regularReported, "regular_ready": ready,
+		"init_ready_or_completed": containers.InitReadyOrCompleted,
+	}
+	restartsPart := "restarts unknown"
+	if containers.Reported > 0 {
+		totals["restarts"] = containers.Restarts
+		restartsPart = fmt.Sprintf("restarts %d", containers.Restarts)
+		if !containers.Complete() {
+			restartsPart += fmt.Sprintf(" (partial: %d/%d reported)", containers.Reported, containers.Expected)
+		}
 	}
 	summary := fmt.Sprintf("%s | %s | node %s", readyPart, restartsPart, node)
-	if lastOOM {
+	if containers.lastOOM {
 		summary += " | last exit OOMKilled"
 	}
 	conditions := []any{}
@@ -221,7 +252,10 @@ func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 		"phase": string(pod.Status.Phase), "reason": pod.Status.Reason, "message": pod.Status.Message,
 		"node_name": pod.Spec.NodeName, "restart_policy": string(pod.Spec.RestartPolicy),
 		"labels": labels, "labels_truncated": labelsTruncated,
-		"containers": containerDetails(pod.Spec, &pod.Status), "conditions": conditions, "owners": owners,
+		"containers": containerDetails(pod.Spec, &containers), "container_status": totals, "conditions": conditions, "owners": owners,
+	}
+	if containers.portsTruncated {
+		details["ports_truncated"] = true
 	}
 	if len(pod.Spec.ReadinessGates) > 0 {
 		gates := make([]any, 0, min(len(pod.Spec.ReadinessGates), 20))
@@ -443,11 +477,8 @@ func serviceResource(service *corev1.Service) core.Resource {
 
 func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.Stats) {
 	ports, portNames := []any{}, []string{}
-	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), 20)] {
-		protocol := string(item.Protocol)
-		if protocol == "" {
-			protocol = "TCP"
-		}
+	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), maxProjectedPorts)] {
+		protocol := string(cmp.Or(item.Protocol, corev1.ProtocolTCP))
 		ports = append(ports, map[string]any{"name": item.Name, "port": item.Port, "target_port": item.TargetPort.String(),
 			"protocol": protocol, "node_port": item.NodePort})
 		portNames = append(portNames, fmt.Sprintf("%d/%s", item.Port, protocol))
@@ -476,6 +507,9 @@ func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.St
 		summary,
 		map[string]any{"created_at": timestamp(service.CreationTimestamp), "cluster_ip": service.Spec.ClusterIP,
 			"ports": ports, "selector": selector, "external_name": service.Spec.ExternalName})
+	if len(ports) < len(service.Spec.Ports) {
+		res.Details["ports_truncated"] = true
+	}
 	stats.Add(statusStats)
 	return res, stats
 }
@@ -489,7 +523,7 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 	const maxEndpoints = 30
 	ports := []any{}
 	portNames := []string{}
-	for _, item := range slice.Ports[:min(len(slice.Ports), 20)] {
+	for _, item := range slice.Ports[:min(len(slice.Ports), maxProjectedPorts)] {
 		protocol := corev1.ProtocolTCP
 		if item.Protocol != nil && *item.Protocol != "" {
 			protocol = *item.Protocol
@@ -545,7 +579,7 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 	observedEndpoints := min(len(slice.Endpoints), maxEndpoints)
 	summary := fmt.Sprintf("Service %s | endpoints %d | ready %d/%d known in sample of %d | ports %s", serviceName,
 		len(slice.Endpoints), readyCount, readyKnownCount, observedEndpoints, strings.Join(portNames, ", "))
-	return finishWithStats(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
+	res, stats := finishWithStats(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
 		"service_name": slice.Labels[discoveryv1.LabelServiceName], "address_type": slice.AddressType,
 		"ports": ports, "endpoints": endpoints, "endpoint_count": len(slice.Endpoints),
 		"ready_count_sampled": readyCount, "ready_condition_count_sampled": readyKnownCount,
@@ -555,6 +589,10 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 		"endpoints_truncated":           len(slice.Endpoints) > maxEndpoints,
 		"created_at":                    timestamp(slice.CreationTimestamp),
 	})
+	if len(ports) < len(slice.Ports) {
+		res.Details["ports_truncated"] = true
+	}
+	return res, stats
 }
 
 func eventResource(event *corev1.Event) core.Resource {

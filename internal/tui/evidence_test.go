@@ -11,11 +11,18 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 
 	"github.com/evan-ctrlai/kubix/internal/agent"
+	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/config"
 	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/demo"
+	"github.com/evan-ctrlai/kubix/internal/kube"
 )
 
 func testCapture(id, payload string) *core.Investigation {
@@ -86,6 +93,43 @@ func TestCapturedCitationClickUsesOriginalTurnAcrossScrollAndResize(t *testing.T
 	}
 	if reads := len(b.detailCalls) + len(b.logCalls) + len(b.listCalls); reads != beforeReads {
 		t.Fatalf("citation selection made %d live calls", reads-beforeReads)
+	}
+}
+
+func TestCapturedEventPageCoverage(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "demo", UID: "pod"}}
+	api := fake.NewClientset(pod)
+	api.PrependReactor("list", "events", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, &corev1.EventList{ListMeta: metav1.ListMeta{Continue: "opaque"}, Items: []corev1.Event{{
+			ObjectMeta:     metav1.ObjectMeta{Name: "scheduled", Namespace: "demo", UID: "event"},
+			InvolvedObject: corev1.ObjectReference{UID: pod.UID}, Type: "Normal", Reason: "Scheduled", Message: "assigned",
+		}}}, nil
+	})
+	m, _, _ := testModel(t)
+	backend := kube.NewWithClient(api, "lab", "demo")
+	m.backend = backend
+	inv := backend.CollectInvestigation(t.Context(), core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "app"}, "", nil)
+	bundle.AddFocusedCitations(inv)
+	reads := len(api.Actions())
+	want := map[string]string{"/warning_count": "0", "/events/0/summary": "Scheduled: assigned"}
+	for _, c := range inv.Citations {
+		expected, match := want[c.JSONPointer]
+		if !match {
+			continue
+		}
+		o, _, ok := inv.ResolveCitation(c.ID)
+		if !ok || o.Title != "Pod events" {
+			continue
+		}
+		if !m.openCaptured(evidenceItem{investigation: inv, citationID: c.ID}) ||
+			!strings.Contains(m.detailText, "CITED FIELD "+c.JSONPointer) || !strings.Contains(m.detailText, expected) ||
+			strings.Count(strings.ToLower(m.detailText), "additional api results were not inspected") != 1 {
+			t.Errorf("%s missing cited field or pagination warning in inspector: %s", c.JSONPointer, m.detailText)
+		}
+		delete(want, c.JSONPointer)
+	}
+	if len(want) != 0 || len(api.Actions()) != reads {
+		t.Fatalf("unresolved=%v extra reads=%d", want, len(api.Actions())-reads)
 	}
 }
 

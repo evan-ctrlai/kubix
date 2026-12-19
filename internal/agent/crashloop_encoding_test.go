@@ -12,6 +12,7 @@ import (
 
 func TestInvestigationEncodingSharesMetadataAndPreservesCapture(t *testing.T) {
 	b := captureFixture()
+	omitted := b.inv.AddObservation(core.Observation{Title: "Pod events", Source: "kubernetes/events", State: "sampled", Format: "json", Payload: `{"omitted":true,"reason":"capture limit"}`})
 	changed := b.inv.AddObservation(core.Observation{Title: "Identity changed", State: "changed", Query: "changed-source-query", Errors: []string{"Pod UID changed before this read."}})
 	for n := range b.inv.Observations {
 		b.inv.Observations[n].Query = fmt.Sprintf("unique-source-query-%d", n)
@@ -39,7 +40,7 @@ func TestInvestigationEncodingSharesMetadataAndPreservesCapture(t *testing.T) {
 			t.Fatalf("query metadata repeated for %s", source.ID)
 		}
 	}
-	if visible["E1"] || visible["E2"] || visible["E3"] || visible[changed.ID] {
+	if visible["E1"] || visible["E2"] || visible["E3"] || visible[changed.ID] || visible[omitted.ID] {
 		t.Fatal("redundant broad source or unusable source exposed as a citation")
 	}
 	if !strings.Contains(encoded, "RBAC denied") || !strings.Contains(encoded, "Pod UID changed") || !strings.Contains(encoded, "last 100 lines") {
@@ -63,6 +64,18 @@ func TestInvestigationEncodingSharesMetadataAndPreservesCapture(t *testing.T) {
 	after, _ := json.Marshal(b.inv)
 	if string(before) != string(after) {
 		t.Fatal("inference compaction mutated the full capture or citations")
+	}
+}
+
+func TestInvestigationEncodingReportsContinuationOnce(t *testing.T) {
+	inv := captureFixture().inv
+	inv.AddObservation(core.Observation{Title: "Pod events", Source: "kubernetes/events", State: "sampled",
+		Notes: []string{"bounded event list", core.MorePagesNote}, Format: "json",
+		Payload: `{"warning_count":0,"more_pages":true,"omitted_count":1}`})
+	addFocusedCitations(inv)
+	encoded, _ := encodeInvestigation(inv)
+	if strings.Count(encoded, core.MorePagesNote) != 1 || !strings.Contains(encoded, "bounded event list") || !strings.Contains(encoded, "1 item(s) omitted") {
+		t.Fatalf("expected both gaps and a single continuation warning, got %d warnings", strings.Count(encoded, core.MorePagesNote))
 	}
 }
 

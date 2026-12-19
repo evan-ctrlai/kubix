@@ -29,6 +29,15 @@ func TestR03ScopedHealthClaimsAndKindWording(t *testing.T) {
 		if !strings.Contains(md, "Node `worker-01`") || !strings.Contains(md, "[E") {
 			t.Fatalf("Ready Node missing cited positive claim:\n%s", md)
 		}
+		for _, source := range []string{"kubernetes/events", "kubernetes/pods"} {
+			incomplete := inv.Clone()
+			incomplete.AddObservation(core.Observation{Title: "Bounded sample", Source: source, State: "sampled", Format: "json", Payload: `{"omitted":true,"reason":"capture limit"}`})
+			b := Build(incomplete, "test", false)
+			md := RenderMarkdown(b, false)
+			if IsHealthyCapture(incomplete) || strings.Contains(md, "0 Warning") || strings.Contains(md, "0 non-Running") || !strings.Contains(md, "omitted") {
+				t.Errorf("omitted %s was not a gap:\n%s", source, md)
+			}
+		}
 	})
 
 	t.Run("completed job receives appropriate kind-specific wording", func(t *testing.T) {

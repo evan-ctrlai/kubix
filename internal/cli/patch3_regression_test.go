@@ -24,7 +24,9 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 
+	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/demo"
 	"github.com/evan-ctrlai/kubix/internal/kube"
 )
@@ -185,6 +187,58 @@ func TestR12AskQuestionSanitizedConsistently(t *testing.T) {
 			t.Fatalf("oversized 3-byte question violated bounds/redaction: valid=%v runes=%d", utf8.ValidString(q3), utf8.RuneCountInString(q3))
 		}
 	})
+}
+
+type namespaceEventsBackend struct {
+	*demo.Backend
+	payload string
+}
+
+func (b namespaceEventsBackend) CollectInvestigation(_ context.Context, ref core.ResourceRef, _ string, _ func(string)) *core.Investigation {
+	inv := core.NewKindInvestigation("namespace", b.ContextName(), b.Namespace(), ref)
+	for _, kind := range []string{"pods", "deployments", "services"} {
+		inv.AddObservation(core.Observation{Title: kind, Source: "kubernetes/" + kind, State: "unavailable", Errors: []string{"403 forbidden"}})
+	}
+	inv.AddObservation(core.Observation{Title: "Namespace Warning events", Source: "kubernetes/events", State: "sampled", Format: "json", Payload: b.payload})
+	out := core.EvaluateInvestigationOutcome(inv)
+	inv.Outcome = &out
+	return inv
+}
+
+func TestCollectNamespaceRetainedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		exit          int
+	}{
+		{"omitted", `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`, 1},
+		{"empty", `{"events":[],"matched_count":0,"truncated":false}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "case.json")
+			if err := os.WriteFile(path, []byte("known good"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Format: "json", Quiet: true, OutPath: path, InvestigationTimeout: 5 * time.Second}
+			var stdout, stderr bytes.Buffer
+			code := runCollect(context.Background(), opts, namespaceEventsBackend{demo.New(), tc.payload}, &stdout, &stderr)
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.exit || stdout.Len() != 0 || (tc.exit == 1 && string(got) != "known good") {
+				t.Fatalf("exit=%d stdout=%d preserved=%t stderr=%q", code, stdout.Len(), string(got) == "known good", stderr.String())
+			}
+			if tc.exit == 0 {
+				var b bundle.Bundle
+				if err := json.Unmarshal(got, &b); err != nil {
+					t.Fatal(err)
+				}
+				if b.Investigation == nil || b.Investigation.Outcome == nil || b.Investigation.Outcome.Status != core.StatusPartial {
+					t.Fatal("expected a partial bundle at the destination")
+				}
+			}
+		})
+	}
 }
 
 func TestR11TypedOutcomesForAskAndCollect(t *testing.T) {

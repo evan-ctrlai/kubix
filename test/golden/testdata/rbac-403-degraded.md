@@ -1,12 +1,12 @@
 **Kubix Incident Bundle** · `pods/billing-5f8d9-k9m2p in payments` · ctx `restricted-prod` · `2026-12-17T12:00:08Z` · `0 redacted`
 **Top findings:** CrashLoopBackOff (Ready 0/1 | restarts 5 | node worker-restricted-02 | last exit OOMKilled)
-`pod-golden-rbac-403-degraded` · 7 sources · 18 citations
+`pod-golden-rbac-403-degraded` · 7 sources · 19 citations
 
 **CrashLoop investigation · billing-5f8d9-k9m2p**
 
 **Captured observations**
 - At capture, pod `billing-5f8d9-k9m2p` was **CrashLoopBackOff**. [E8]
-- Container `billing` has 5 restarts [E12]; last termination: OOMKilled [E16] (exit 137) [E17]; memory limit: 256Mi [E18].
+- Container `billing` has 5 restarts [E13]; last termination: OOMKilled [E17] (exit 137) [E18]; memory limit: 256Mi [E19].
 
 **Gaps and limits**
 - ReplicaSet owner (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource. [E2]

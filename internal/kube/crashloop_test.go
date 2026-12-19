@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
@@ -396,28 +397,77 @@ func TestCrashLoopFinalIdentityFailuresDiscardLogContent(t *testing.T) {
 			if findObservation(t, investigation, "Pod snapshot").State != "captured" {
 				t.Error("initial snapshot was overwritten")
 			}
+			md := bundle.RenderMarkdown(bundle.Build(investigation, "test", false), false)
+			switch mode {
+			case "replacement":
+				if !strings.Contains(md, "was replaced") || !strings.Contains(md, "uid-checkout") || !strings.Contains(md, "replacement-pod") {
+					t.Errorf("missing Pod replacement and both UIDs:\n%s", md)
+				}
+			case "restart":
+				if !strings.Contains(md, "container restarted or changed") || strings.Contains(md, "was replaced") {
+					t.Errorf("container restart not distinguished from Pod replacement:\n%s", md)
+				}
+			case "verification-denied":
+				if !strings.Contains(md, "final GET for Pod `checkout` failed") || strings.Contains(md, "was replaced") || strings.Contains(md, "UID was confirmed") {
+					t.Errorf("denied verification read misreported:\n%s", md)
+				}
+			}
 		})
 	}
 }
 
 func TestCrashLoopMissingRuntimeIdentityDiscardsExplicitContainerLogs(t *testing.T) {
-	for _, mode := range []string{"missing-status", "empty-runtime-status"} {
-		t.Run(mode, func(t *testing.T) {
+	empty := []corev1.ContainerStatus{{Name: "app"}}
+	known := []corev1.ContainerStatus{{Name: "app", ContainerID: "containerd://app"}}
+	for _, tc := range []struct {
+		name           string
+		initial, final []corev1.ContainerStatus
+		finalRV        string
+	}{
+		{"missing-status", nil, nil, "42"},
+		{"empty-runtime-status", empty, empty, "42"},
+		{"missing-initial-status", nil, known, "43"},
+		{"missing-final-status", known, nil, "43"},
+		{"resource-version-changed", nil, nil, "43"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			b, fixture := newCrashFixture(t)
-			fixture.pod.Status.ContainerStatuses = nil
-			if mode == "empty-runtime-status" {
-				fixture.pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app"}}
+			fixture.events.Items = nil
+			fixture.pod.Status = corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: tc.initial}
+			fixture.finalPod = func(pod *corev1.Pod) *corev1.Pod {
+				pod.Status.ContainerStatuses = tc.final
+				pod.ResourceVersion = tc.finalRV
+				return pod
 			}
 			investigation := captureFixture(b, "app")
+			if fixture.podReads != 2 {
+				t.Fatalf("got %d Pod reads, want initial and final GET", fixture.podReads)
+			}
 			for _, title := range []string{"Previous logs · app", "Current logs · app"} {
 				observation := findObservation(t, investigation, title)
-				if observation.State != "changed" || observation.Payload != "" {
+				if observation.State != "changed" || observation.Payload != "" || len(observation.Errors) == 0 {
 					t.Errorf("logs accepted without comparable runtime state: %#v", observation)
 				}
 			}
 			verification := findObservation(t, investigation, "Pod identity verification")
 			if verification.State != "unavailable" || !strings.Contains(strings.Join(verification.Errors, ""), "runtime identity") {
 				t.Errorf("missing runtime verification gap: %#v", verification)
+			}
+			var identity map[string]any
+			if json.Unmarshal([]byte(verification.Payload), &identity) != nil ||
+				identity["expected_uid"] != "uid-checkout" || identity["observed_uid"] != "uid-checkout" ||
+				identity["initial_resource_version"] != fixture.pod.ResourceVersion || identity["final_resource_version"] != tc.finalRV ||
+				identity["container_verified"] != false || identity["container_changed"] != false {
+				t.Errorf("expected confirmed Pod UID but no comparable container identity: %s", verification.Payload)
+			}
+			md := bundle.RenderMarkdown(bundle.Build(investigation, "test", false), false)
+			if !strings.Contains(md, "Pod UID was confirmed") || !strings.Contains(md, "runtime identity was unavailable") || !strings.Contains(md, "log content was discarded") {
+				t.Errorf("missing runtime identity gap:\n%s", md)
+			}
+			for _, claim := range []string{"final identity verification unavailable", "final GET for Pod `checkout` failed", "was replaced", "container restarted or changed"} {
+				if strings.Contains(md, claim) {
+					t.Errorf("unsupported claim %q with confirmed Pod UID and missing runtime identity", claim)
+				}
 			}
 		})
 	}
