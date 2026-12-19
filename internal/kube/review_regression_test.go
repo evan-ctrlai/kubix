@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -233,6 +234,27 @@ func TestReviewCompletedJobWithRealSucceededPodAndSampledPodReadiness(t *testing
 		if !strings.Contains(b.SummaryMarkdown, "restarts 1") {
 			t.Fatalf("expected child Pod restart surfaced in summary:\n%s", b.SummaryMarkdown)
 		}
+
+		t.Run("no child detail fits", func(t *testing.T) {
+			large := restartedSucceededPod.DeepCopy()
+			for i := range 8 {
+				large.Status.Conditions = append(large.Status.Conditions, corev1.PodCondition{
+					Type: corev1.PodConditionType(fmt.Sprintf("condition-%d", i)), Message: strings.Repeat("&", 1700),
+				})
+			}
+			inv := NewWithClient(fake.NewClientset(job, large), "prod", "batch").CollectInvestigation(context.Background(), resourceRef("jobs", job.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			pods := findObservation(t, b.Investigation, "Job Pods")
+			if retained, _ := core.JSONPointerValue(pods.Payload, "/retained_count"); retained != float64(0) || inv.Outcome.Status != core.StatusPartial {
+				t.Fatalf("expected aggregate-only Pod sample, got %v retained, %+v", retained, inv.Outcome)
+			}
+			for _, cit := range b.Investigation.Citations {
+				if cit.ObservationID == pods.ID && cit.JSONPointer == "/unhealthy_count" && strings.Contains(b.SummaryMarkdown, "1 unhealthy/restarting sampled child Pod(s) ["+cit.ID+"]") {
+					return
+				}
+			}
+			t.Fatalf("missing cited child count without a retained Pod:\n%s", b.SummaryMarkdown)
+		})
 	})
 
 	t.Run("Deployment sampled child Pod with containers Ready=true and PodReady=False readiness gate is surfaced as unhealthy", func(t *testing.T) {
@@ -308,7 +330,7 @@ func TestReviewExternalNameAndSelectorlessServiceOutcomes(t *testing.T) {
 			t.Fatalf("unexpected ExternalName routing analysis: %+v", payload)
 		}
 		md := bundle.RenderMarkdown(b, false)
-		if strings.Contains(md, "0 endpoints") {
+		if strings.Contains(md, "0 endpoints") || strings.Contains(md, "0/0 effectively ready") {
 			t.Fatalf("ExternalName Service falsely claimed 0 endpoints:\n%s", md)
 		}
 		assertAllRenderedCitationsResolve(t, b.Investigation, md)

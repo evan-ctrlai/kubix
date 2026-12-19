@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -261,6 +262,99 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(nsBundle.SummaryMarkdown, "Namespace incident snapshot") {
 		t.Fatalf("unexpected namespace summary:\n%s", nsBundle.SummaryMarkdown)
+	}
+}
+
+func TestPageWithNoRoomForDetails(t *testing.T) {
+	c := &captureSession{}
+	o := core.Observation{Title: "Pods", Source: "kubernetes/pods", Format: "json"}
+	large := strings.Repeat("x", observationByteLimit)
+	rows := []core.Resource{{Summary: large}}
+	got := c.page(&o, "pods", rows, 1, true, map[string]any{"count": 1})
+	value, gap := o.RetainedEvidence()
+	count, _ := core.ResolveJSONPointer(value, "/count")
+	omitted, _ := core.ResolveJSONPointer(value, "/omitted_count")
+	if got == nil || len(got) != 0 || count != float64(1) || omitted != float64(1) || !strings.Contains(gap, "64 KiB") || !strings.Contains(gap, "API") {
+		t.Fatalf("aggregate and both reasons for loss must survive: %s, %s", o.Payload, gap)
+	}
+	got = c.page(&o, "pods", rows, 1, false, map[string]any{"selector": large})
+	if got != nil || core.IsSourceObservationUsable(o) || len(o.Payload) > observationByteLimit {
+		t.Fatalf("oversized aggregate treated as evidence: %d bytes", len(o.Payload))
+	}
+}
+
+func TestEventPageRetention(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-id"},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}
+	for _, tc := range []struct {
+		name            string
+		count, warnings int
+		namespace       bool
+	}{
+		{"oversized", 30, 30, false},
+		{"only warning is last", 30, 1, false},
+		{"empty", 0, 0, false},
+		{"namespace item and byte caps", 31, 31, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := fake.NewClientset(node)
+			events := make([]corev1.Event, tc.count)
+			projected := []core.Resource{}
+			for i := range events {
+				e := &events[i]
+				e.Name, e.Namespace, e.UID = fmt.Sprintf("warning-%02d", i), "default", types.UID(fmt.Sprintf("e-%02d", i))
+				e.InvolvedObject = corev1.ObjectReference{Kind: "Node", Name: node.Name, UID: node.UID}
+				e.Type, e.Reason, e.Message = "Normal", "Scheduled", fmt.Sprintf("%02d", i)+strings.Repeat("x", 1898)
+				if i >= tc.count-tc.warnings {
+					e.Type, e.Reason = "Warning", "Failed"
+				}
+				projected = append(projected, eventResource(e))
+			}
+			api.PrependReactor("list", "events", func(ktesting.Action) (bool, runtime.Object, error) {
+				return true, &corev1.EventList{Items: events}, nil
+			})
+			target, title := core.ResourceRef{Kind: "nodes", Name: node.Name}, "Node events"
+			page := map[string]any{"events": projected[:min(len(projected), crashLoopEventLimit)], "matched_count": len(projected), "warning_count": tc.warnings, "truncated": tc.namespace}
+			if tc.namespace {
+				target, title = core.ResourceRef{Kind: "namespace", Namespace: "default"}, "Namespace Warning events"
+			} else {
+				page["selector"] = "involvedObject.uid=worker-id"
+			}
+			full, err := json.Marshal(page)
+			if err != nil || (len(full) > observationByteLimit) != (tc.count > 0) {
+				t.Fatalf("unexpected pre-cap size %d: %v", len(full), err)
+			}
+			inv := NewWithClient(api, "lab", "").CollectInvestigation(context.Background(), target, "", nil)
+			b := bundle.Build(inv, "test", false)
+			o := findObservation(t, b.Investigation, title)
+			md := bundle.RenderMarkdown(b, false)
+			var got struct {
+				Events   []core.Resource
+				Warnings *int `json:"warning_count"`
+				Retained int  `json:"retained_count"`
+				Omitted  int  `json:"omitted_count"`
+			}
+			if err := json.Unmarshal([]byte(o.Payload), &got); err != nil || len(o.Payload) > observationByteLimit || got.Warnings == nil || *got.Warnings != tc.warnings {
+				t.Fatalf("page %d -> %d bytes, expected warning_count=%d, got %v: %v\n%s", len(full), len(o.Payload), tc.warnings, got.Warnings, err, md)
+			}
+			if tc.count == 0 {
+				if got.Events == nil || inv.Outcome.Status != core.StatusCompleted || !strings.Contains(md, "0 Warning events") {
+					t.Fatalf("lost observed zero: %+v\n%s", inv.Outcome, md)
+				}
+			} else if got.Retained == 0 || got.Retained != len(got.Events) || got.Omitted <= 0 || got.Omitted+got.Retained != tc.count ||
+				!inv.Outcome.Usable || inv.Outcome.Status != core.StatusPartial || len(inv.Outcome.Gaps) == 0 || strings.Contains(md, "No active failure") ||
+				!strings.Contains(md, fmt.Sprintf("**%d** Warning", tc.warnings)) {
+				t.Fatalf("wrong retention or warning claim: %+v\n%s", inv.Outcome, md)
+			}
+			for _, cit := range b.Investigation.Citations {
+				if cit.ObservationID == o.ID && cit.JSONPointer == "/warning_count" && strings.Contains(md, "["+cit.ID+"]") {
+					return
+				}
+			}
+			t.Fatalf("warning claim did not cite its count: %s", md)
+		})
 	}
 }
 

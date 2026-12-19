@@ -207,7 +207,7 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		return finish("Model summary unavailable; showing the collected observations.\n\n"+fallback, *core.OutcomeFromContextErr(ctx.Err()))
 	}
 	payload, visible := encodeInvestigation(inv)
-	if !invOutcome.Usable || len(visible) == 0 || !hasCapturedPayload(inv) {
+	if !invOutcome.Usable || len(visible) == 0 {
 		return finish(fallback, invOutcome)
 	}
 	messages := []Message{{Role: "system", Content: investigationPrompt}, {Role: "user", Content: "Question: " + question + "\n\nCaptured evidence:\n" + payload}}
@@ -283,15 +283,6 @@ func captureResourceSafely(ctx context.Context, collector core.ResourceCollector
 	return collector.CollectInvestigation(ctx, target, container, onEvent)
 }
 
-func hasCapturedPayload(inv *core.Investigation) bool {
-	for _, o := range inv.Observations {
-		if o.Payload != "" && (o.State == "captured" || o.State == "sampled") {
-			return true
-		}
-	}
-	return false
-}
-
 func addFocusedCitations(inv *core.Investigation) {
 	bundle.AddFocusedCitations(inv)
 }
@@ -320,10 +311,15 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 	for _, limit := range inv.Limitations[:min(len(inv.Limitations), 12)] {
 		limits = append(limits, redact.Text(limit, 500))
 	}
-	obsByID := make(map[string]*core.Observation, len(inv.Observations))
+	obsByID := make(map[string]int, len(inv.Observations))
+	retained := make([]any, len(inv.Observations))
 	for idx := range inv.Observations {
 		o := &inv.Observations[idx]
-		obsByID[o.ID] = o
+		value, gap := o.RetainedEvidence()
+		if value != nil && o.Payload != "" && (o.State == "captured" || o.State == "sampled") {
+			obsByID[o.ID] = idx
+			retained[idx] = value
+		}
 		// Keep source identity and collection gaps even when no target fits. The
 		// immutable full payload remains in the capture, not repeated per field.
 		source := map[string]any{"id": o.ID, "title": o.Title, "source": o.Source, "ref": o.Ref, "captured_at": o.CapturedAt, "state": o.State, "query": o.Query, "format": o.Format}
@@ -339,6 +335,9 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 		if len(o.Notes) > 0 {
 			source["notes"] = o.Notes
 		}
+		if gap != "" && len(o.Errors) == 0 {
+			source["gap"] = gap
+		}
 		sources = append(sources, source)
 	}
 	totalCitations := len(inv.Citations)
@@ -351,15 +350,14 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 	initOmittedDigits := len(strconv.Itoa(totalCitations))
 	entriesBytes := 0
 
-	parsedJSON := make(map[string]any, len(inv.Observations))
-	parsedOK := make(map[string]bool, len(inv.Observations))
 	logLines := make(map[string][]string, len(inv.Observations))
 
 	for _, c := range orderedCaptureCitations(inv) {
-		o := obsByID[c.ObservationID]
-		if o == nil || (o.State != "captured" && o.State != "sampled") {
+		idx, ok := obsByID[c.ObservationID]
+		if !ok {
 			continue
 		}
+		o := &inv.Observations[idx]
 		focused := c.JSONPointer != "" || c.LineStart > 0
 		if !focused && focusedSent[o.ID] {
 			// Narrow targets already carry the useful excerpts for this source.
@@ -371,19 +369,7 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 			if o.Format != "json" || c.LineStart != 0 || c.LineEnd != 0 {
 				continue
 			}
-			ok, seen := parsedOK[o.ID]
-			if !seen {
-				var root any
-				ok = json.Unmarshal([]byte(o.Payload), &root) == nil
-				parsedOK[o.ID] = ok
-				if ok {
-					parsedJSON[o.ID] = root
-				}
-			}
-			if !ok {
-				continue
-			}
-			val, found := core.ResolveJSONPointer(parsedJSON[o.ID], c.JSONPointer)
+			val, found := core.ResolveJSONPointer(retained[idx], c.JSONPointer)
 			if !found {
 				continue
 			}

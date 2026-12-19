@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -194,18 +195,63 @@ func (c *captureSession) json(value any, observation *core.Observation) string {
 	if err == nil && len(encoded) <= observationByteLimit {
 		return string(encoded)
 	}
+	return c.omit(observation)
+}
+
+func (c *captureSession) omit(observation *core.Observation) string {
 	observation.State = "sampled"
 	observation.Notes = append(observation.Notes, "Structured data exceeded the 64 KiB observation limit or could not be encoded; payload omitted")
-	c.limit(observation.Title + ": structured payload omitted because of the capture limit")
 	return `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`
 }
 
-func (c *captureSession) resourceWithStats(observation core.Observation, resource core.Resource, stats redact.Stats) core.EvidenceCitation {
+// page preserves the inspected totals even when only a prefix of the projected
+// rows fits. A non-nil empty slice means the aggregate itself survived.
+func (c *captureSession) page(o *core.Observation, key string, rows []core.Resource, total int, more bool, fields map[string]any) []core.Resource {
+	o.State = "sampled"
+	if rows == nil {
+		rows = []core.Resource{}
+	}
+	if more {
+		fields["more_pages"] = true
+	}
+	for _, r := range rows {
+		if core.ResourceDetailsTruncated(r.Details) {
+			fields["details_truncated"] = true
+			break
+		}
+	}
+	encode := func(n int) ([]byte, error) {
+		fields[key] = rows[:n]
+		fields["truncated"] = more || n < total || fields["details_truncated"] == true
+		if _, counts := fields["fetched_count"]; counts || n < total {
+			fields["retained_count"] = n
+			fields["omitted_count"] = total - n
+		}
+		return json.Marshal(fields)
+	}
+	n := len(rows)
+	encoded, err := encode(n)
+	if err != nil || len(encoded) > observationByteLimit {
+		if err == nil {
+			fields["byte_limit"] = observationByteLimit
+		}
+		var ok bool
+		n, encoded, ok = core.FitEncodedPrefix(n-1, encode, observationByteLimit)
+		if !ok {
+			o.Payload = c.omit(o)
+			return nil
+		}
+	}
+	o.Payload = string(encoded)
+	return rows[:n:n]
+}
+
+func (c *captureSession) resourceWithStats(observation core.Observation, resource core.Resource, stats redact.Stats) (core.EvidenceCitation, core.Resource) {
 	c.addRedactStats(stats)
 	return c.resource(observation, resource)
 }
 
-func (c *captureSession) resource(observation core.Observation, resource core.Resource) core.EvidenceCitation {
+func (c *captureSession) resource(observation core.Observation, resource core.Resource) (core.EvidenceCitation, core.Resource) {
 	observation.Ref = resource.Ref
 	observation.Notes = append(observation.Notes, "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded")
 	if encoded, err := json.Marshal(resource); err == nil && len(encoded) <= observationByteLimit {
@@ -216,12 +262,13 @@ func (c *captureSession) resource(observation core.Observation, resource core.Re
 		resource.Details = map[string]any{"omitted": true, "reason": "Sanitized resource details exceeded the 64 KiB capture limit"}
 		observation.State = "sampled"
 		observation.Notes = append(observation.Notes, "Resource details exceeded the capture limit; only identity, status, and summary were retained")
-		c.limit(observation.Title + ": resource details were omitted because of the capture limit")
 		observation.Payload = c.json(resource, &observation)
+		if retained, _ := observation.RetainedEvidence(); retained == nil {
+			return c.add(observation), core.Resource{}
+		}
 	}
-	cit := c.add(observation)
 	c.addResource(resource)
-	return cit
+	return c.add(observation), resource
 }
 
 func (c *captureSession) addResource(resource core.Resource) {
@@ -247,6 +294,7 @@ func (c *captureSession) objectEvents(title string, ref core.ResourceRef, namesp
 	}
 	events := []core.Resource{}
 	skipped := 0
+	warnings := 0
 	for _, event := range list.Items[:min(len(list.Items), crashLoopEventLimit)] {
 		if event.InvolvedObject.UID != uid ||
 			(namespace != "" && (event.Namespace != namespace || (event.InvolvedObject.Namespace != "" && event.InvolvedObject.Namespace != namespace))) {
@@ -257,19 +305,20 @@ func (c *captureSession) objectEvents(title string, ref core.ResourceRef, namesp
 		c.addRedactStats(resStats)
 		if validRef(resource.Ref) {
 			events = append(events, resource)
+			if strings.EqualFold(resource.Status, "Warning") {
+				warnings++
+			}
 		}
 	}
 	truncated := list.Continue != "" || len(list.Items) > crashLoopEventLimit
-	observation.State, observation.ResourceVersion = "sampled", list.ResourceVersion
+	observation.ResourceVersion = list.ResourceVersion
 	observation.Notes = append(observation.Notes, "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred")
-	if truncated {
-		observation.Notes = append(observation.Notes, "More event pages exist; they were not fetched")
-		c.limit(title + " history is incomplete because the bounded page was truncated")
-	}
 	if skipped > 0 {
 		observation.Notes = append(observation.Notes, "Events with unrelated UID or namespace were discarded")
 	}
-	observation.Payload = c.json(map[string]any{"events": events, "matched_count": len(events), "truncated": truncated, "selector": selector}, &observation)
+	c.page(&observation, "events", events, len(events), truncated, map[string]any{
+		"matched_count": len(events), "warning_count": warnings, "selector": selector,
+	})
 	c.add(observation)
 }
 

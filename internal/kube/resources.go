@@ -70,6 +70,11 @@ func resourceQuantities(list corev1.ResourceList) map[string]any {
 	return result
 }
 
+const (
+	maxContainersPerGroup = 20
+	maxProjectedPorts     = 20
+)
+
 func containerDetails(spec corev1.PodSpec, status *corev1.PodStatus) []any {
 	result := []any{}
 	var regularStatuses, initStatuses []corev1.ContainerStatus
@@ -90,9 +95,9 @@ func containerDetails(spec corev1.PodSpec, status *corev1.PodStatus) []any {
 		for _, item := range group.statuses {
 			states[item.Name] = item
 		}
-		for _, item := range group.specs[:min(len(group.specs), 20)] {
+		for _, item := range group.specs[:min(len(group.specs), maxContainersPerGroup)] {
 			ports := []any{}
-			for _, port := range item.Ports[:min(len(item.Ports), 20)] {
+			for _, port := range item.Ports[:min(len(item.Ports), maxProjectedPorts)] {
 				protocol := port.Protocol
 				if protocol == "" {
 					protocol = corev1.ProtocolTCP
@@ -154,7 +159,11 @@ func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 		oom = oom || (item.State.Terminated != nil && item.State.Terminated.Reason == "OOMKilled")
 		lastOOM = lastOOM || (item.LastTerminationState.Terminated != nil && item.LastTerminationState.Terminated.Reason == "OOMKilled")
 	}
-	for _, c := range pod.Spec.Containers {
+	portsTruncated := false
+	for i, c := range pod.Spec.Containers {
+		if len(c.Ports) > maxProjectedPorts || (i >= maxContainersPerGroup && len(c.Ports) > 0) {
+			portsTruncated = true
+		}
 		if item, ok := regularByName[c.Name]; ok {
 			regularReported++
 			if item.Ready {
@@ -222,6 +231,9 @@ func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 		"node_name": pod.Spec.NodeName, "restart_policy": string(pod.Spec.RestartPolicy),
 		"labels": labels, "labels_truncated": labelsTruncated,
 		"containers": containerDetails(pod.Spec, &pod.Status), "conditions": conditions, "owners": owners,
+	}
+	if portsTruncated {
+		details["ports_truncated"] = true
 	}
 	if len(pod.Spec.ReadinessGates) > 0 {
 		gates := make([]any, 0, min(len(pod.Spec.ReadinessGates), 20))
@@ -443,7 +455,7 @@ func serviceResource(service *corev1.Service) core.Resource {
 
 func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.Stats) {
 	ports, portNames := []any{}, []string{}
-	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), 20)] {
+	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), maxProjectedPorts)] {
 		protocol := string(item.Protocol)
 		if protocol == "" {
 			protocol = "TCP"
@@ -476,6 +488,9 @@ func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.St
 		summary,
 		map[string]any{"created_at": timestamp(service.CreationTimestamp), "cluster_ip": service.Spec.ClusterIP,
 			"ports": ports, "selector": selector, "external_name": service.Spec.ExternalName})
+	if len(ports) < len(service.Spec.Ports) {
+		res.Details["ports_truncated"] = true
+	}
 	stats.Add(statusStats)
 	return res, stats
 }
@@ -489,7 +504,7 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 	const maxEndpoints = 30
 	ports := []any{}
 	portNames := []string{}
-	for _, item := range slice.Ports[:min(len(slice.Ports), 20)] {
+	for _, item := range slice.Ports[:min(len(slice.Ports), maxProjectedPorts)] {
 		protocol := corev1.ProtocolTCP
 		if item.Protocol != nil && *item.Protocol != "" {
 			protocol = *item.Protocol
@@ -545,7 +560,7 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 	observedEndpoints := min(len(slice.Endpoints), maxEndpoints)
 	summary := fmt.Sprintf("Service %s | endpoints %d | ready %d/%d known in sample of %d | ports %s", serviceName,
 		len(slice.Endpoints), readyCount, readyKnownCount, observedEndpoints, strings.Join(portNames, ", "))
-	return finishWithStats(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
+	res, stats := finishWithStats(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
 		"service_name": slice.Labels[discoveryv1.LabelServiceName], "address_type": slice.AddressType,
 		"ports": ports, "endpoints": endpoints, "endpoint_count": len(slice.Endpoints),
 		"ready_count_sampled": readyCount, "ready_condition_count_sampled": readyKnownCount,
@@ -555,6 +570,10 @@ func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Reso
 		"endpoints_truncated":           len(slice.Endpoints) > maxEndpoints,
 		"created_at":                    timestamp(slice.CreationTimestamp),
 	})
+	if len(ports) < len(slice.Ports) {
+		res.Details["ports_truncated"] = true
+	}
+	return res, stats
 }
 
 func eventResource(event *corev1.Event) core.Resource {

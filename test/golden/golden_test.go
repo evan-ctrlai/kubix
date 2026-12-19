@@ -720,6 +720,9 @@ func scenarioNamespaceSnapshot() goldenScenario {
 			if bundle.IsHealthyCapture(b.Investigation) {
 				t.Errorf("namespace snapshot must not be reported healthy")
 			}
+			if out := b.Investigation.Outcome; out == nil || out.Status != core.StatusPartial || !out.Usable || len(out.Gaps) != 1 || !strings.Contains(out.Gaps[0], "Namespace Services") {
+				t.Errorf("20 of 21 Services retained without a usable partial outcome: %+v", out)
+			}
 			for _, want := range []string{
 				"**Top findings:** 1 unhealthy Pod(s) · 1 degraded Deployment(s) · Services truncated (20/21 retained)",
 				"Namespace Pods sample found **1** unhealthy/restarting Pod(s).",

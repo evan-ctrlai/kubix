@@ -635,12 +635,12 @@ func (s *Server) compactBundleResponse(b bundle.Bundle, outcome core.OperationOu
 	if format == "md" {
 		fallbackBody = "[TRUNCATED]"
 	}
-	if _, encoded, ok := fitCountByBinarySearch(len(citIDs), func(n int) ([]byte, error) {
+	if _, encoded, ok := core.FitEncodedPrefix(len(citIDs), func(n int) ([]byte, error) {
 		return json.MarshalIndent(buildEnvelope(citIDs[:n], limitations, fallbackBody, false), "", "  ")
 	}, maxResponseBytes); ok {
 		return toolJSONResult(string(encoded), false)
 	}
-	if _, encoded, ok := fitCountByBinarySearch(len(limitations), func(n int) ([]byte, error) {
+	if _, encoded, ok := core.FitEncodedPrefix(len(limitations), func(n int) ([]byte, error) {
 		return json.MarshalIndent(buildEnvelope([]string{}, limitations[:n], fallbackBody, false), "", "  ")
 	}, maxResponseBytes); ok {
 		return toolJSONResult(string(encoded), false)
@@ -694,7 +694,7 @@ func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, 
 	if resSlice, ok := bounded["resources"].([]core.Resource); ok && len(resSlice) > 0 {
 		total := len(resSlice)
 		if total > 1 {
-			if k, enc, fits := fitCountByBinarySearch(total, func(n int) ([]byte, error) {
+			if k, enc, fits := core.FitEncodedPrefix(total, func(n int) ([]byte, error) {
 				bounded["resources"] = resSlice[:n]
 				bounded["returned_resources"] = n
 				bounded["omitted_resources"] = total - n
@@ -714,7 +714,7 @@ func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, 
 				return enc, true
 			}
 		} else {
-			if k, enc, fits := fitCountByBinarySearch(total, func(n int) ([]byte, error) {
+			if k, enc, fits := core.FitEncodedPrefix(total, func(n int) ([]byte, error) {
 				bounded["resources"] = compacted[:n]
 				bounded["returned_resources"] = n
 				bounded["omitted_resources"] = total - n
@@ -810,7 +810,7 @@ func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, 
 			if len(s) == 0 {
 				continue
 			}
-			if _, enc, fits := fitCountByBinarySearch(len(s), func(n int) ([]byte, error) {
+			if _, enc, fits := core.FitEncodedPrefix(len(s), func(n int) ([]byte, error) {
 				bounded[k] = s[:n]
 				return json.MarshalIndent(bounded, "", "  ")
 			}, maxBytes); fits {
@@ -821,7 +821,7 @@ func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, 
 			if len(s) == 0 {
 				continue
 			}
-			if _, enc, fits := fitCountByBinarySearch(len(s), func(n int) ([]byte, error) {
+			if _, enc, fits := core.FitEncodedPrefix(len(s), func(n int) ([]byte, error) {
 				bounded[k] = s[:n]
 				return json.MarshalIndent(bounded, "", "  ")
 			}, maxBytes); fits {
@@ -837,7 +837,7 @@ func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, 
 		bounded["observation"] = clonedObs
 		for _, field := range []string{"notes", "errors"} {
 			if items, ok := clonedObs[field].([]string); ok && len(items) > 0 {
-				if _, enc, fits := fitCountByBinarySearch(len(items), func(n int) ([]byte, error) {
+				if _, enc, fits := core.FitEncodedPrefix(len(items), func(n int) ([]byte, error) {
 					clonedObs[field] = items[:n]
 					return json.MarshalIndent(bounded, "", "  ")
 				}, maxBytes); fits {
@@ -939,32 +939,11 @@ func fitJSONStringToBudget(s string, maxEncodedBytes int) (string, bool) {
 }
 
 func fitStringSliceToBytes(items []string, maxBytes int) []string {
-	k, _, ok := fitCountByBinarySearch(len(items), func(n int) ([]byte, error) {
+	k, _, ok := core.FitEncodedPrefix(len(items), func(n int) ([]byte, error) {
 		return json.MarshalIndent(items[:n], "", "  ")
 	}, maxBytes)
 	if !ok {
 		return []string{}
 	}
 	return items[:k]
-}
-
-func fitCountByBinarySearch(total int, marshalFn func(n int) ([]byte, error), maxBytes int) (int, []byte, bool) {
-	lo, hi := 0, total
-	bestN := -1
-	var bestEnc []byte
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		enc, err := marshalFn(mid)
-		if err == nil && len(enc) <= maxBytes {
-			bestN = mid
-			bestEnc = enc
-			lo = mid + 1
-		} else {
-			hi = mid - 1
-		}
-	}
-	if bestN < 0 {
-		return 0, nil, false
-	}
-	return bestN, bestEnc, true
 }

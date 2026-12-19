@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -38,26 +40,75 @@ func (o *OperationOutcome) Clone() *OperationOutcome {
 	return &cp
 }
 
-// IsSourceObservationUsable reports whether o represents a successful read from
-// an actual Kubernetes source (including a successful empty list), rather than
-// a failure record, replacement record, identity-only check, or derived summary.
+// RetainedEvidence returns the decoded observation and any known gap. A nil
+// value means there is no evidence to cite. An empty sample is still evidence.
+func (o Observation) RetainedEvidence() (any, string) {
+	if o.State == "unavailable" || o.State == "changed" || len(o.Errors) > 0 {
+		gap := o.Title + " (" + o.State + ")"
+		detail := strings.Join(o.Errors, "; ")
+		if detail == "" {
+			detail = strings.Join(o.Notes, "; ")
+		}
+		if detail != "" {
+			gap += ": " + detail
+		}
+		return nil, gap
+	}
+	if o.Format != "json" {
+		return o.Payload, ""
+	}
+	var root any
+	if json.Unmarshal([]byte(o.Payload), &root) != nil || root == nil {
+		return nil, o.Title + ": missing or invalid structured evidence"
+	}
+	m, _ := root.(map[string]any)
+	if m["omitted"] == true {
+		return nil, o.Title + ": structured payload omitted"
+	}
+	details, _ := m["details"].(map[string]any)
+	if details["omitted"] == true {
+		return root, o.Title + ": resource details omitted"
+	}
+	var loss []string
+	if n, _ := m["omitted_count"].(float64); n > 0 {
+		loss = append(loss, fmt.Sprintf("%g item(s) omitted", n))
+	}
+	if limit, _ := m["byte_limit"].(float64); limit > 0 {
+		loss = append(loss, fmt.Sprintf("%g KiB observation limit reached", limit/1024))
+	}
+	if m["more_pages"] == true {
+		loss = append(loss, "additional API results were not inspected")
+	}
+	if m["details_truncated"] == true || ResourceDetailsTruncated(details) {
+		loss = append(loss, "resource details truncated")
+	}
+	if len(loss) > 0 {
+		return root, o.Title + ": " + strings.Join(loss, ", ")
+	}
+	if m["truncated"] == true {
+		return root, o.Title + ": sample truncated"
+	}
+	return root, ""
+}
+
+// ResourceDetailsTruncated reports projection loss for a resource on its own
+// or as a row of a captured page.
+func ResourceDetailsTruncated(details map[string]any) bool {
+	return details["labels_truncated"] == true || details["endpoints_truncated"] == true || details["ports_truncated"] == true
+}
+
+func (o Observation) sourceOutcome() (bool, string) {
+	value, gap := o.RetainedEvidence()
+	usable := value != nil && (o.State == "captured" || o.State == "sampled") &&
+		strings.HasPrefix(o.Source, "kubernetes/") &&
+		!strings.HasSuffix(strings.ToLower(o.Title), "identity verification")
+	return usable, gap
+}
+
+// IsSourceObservationUsable excludes derived summaries and identity checks.
 func IsSourceObservationUsable(o Observation) bool {
-	if o.State != "captured" && o.State != "sampled" {
-		return false
-	}
-	if len(o.Errors) > 0 {
-		return false
-	}
-	if !strings.HasPrefix(o.Source, "kubernetes/") {
-		return false
-	}
-	if strings.HasSuffix(strings.ToLower(o.Title), "identity verification") {
-		return false
-	}
-	if o.Format == "json" && strings.TrimSpace(o.Payload) == "" {
-		return false
-	}
-	return true
+	usable, _ := o.sourceOutcome()
+	return usable
 }
 
 // OutcomeFromContextErr returns a non-usable OperationOutcome for a cancelled or
@@ -106,20 +157,11 @@ func EvaluateInvestigationOutcome(inv *Investigation) OperationOutcome {
 	}
 
 	for _, o := range inv.Observations {
-		if IsSourceObservationUsable(o) {
+		usable, gap := o.sourceOutcome()
+		if usable {
 			usableSources++
 		}
-		if o.State == "unavailable" || o.State == "changed" || len(o.Errors) > 0 {
-			detail := strings.Join(o.Errors, "; ")
-			if detail == "" && len(o.Notes) > 0 {
-				detail = strings.Join(o.Notes, "; ")
-			}
-			if detail != "" {
-				addGap(o.Title + " (" + o.State + "): " + detail)
-			} else {
-				addGap(o.Title + " (" + o.State + ")")
-			}
-		}
+		addGap(gap)
 	}
 
 	if usableSources == 0 {

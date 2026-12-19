@@ -70,8 +70,8 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 			rs  *appsv1.ReplicaSet
 			rev int
 		}
-		owned := make([]rankedRS, 0, len(rsList.Items))
-		for i := range rsList.Items {
+		owned := make([]rankedRS, 0, min(len(rsList.Items), 50))
+		for i := range min(len(rsList.Items), 50) {
 			item := &rsList.Items[i]
 			if isOwnedByUID(item.ObjectMeta, dep.UID) && item.Namespace == namespace {
 				rev, _ := strconv.Atoi(item.Annotations["deployment.kubernetes.io/revision"])
@@ -89,17 +89,15 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 			r, st := replicaSetResourceWithStats(owned[i].rs)
 			c.addRedactStats(st)
 			rsResources = append(rsResources, r)
-			c.addResource(r)
 		}
 		if len(owned) > 0 {
 			newestRS = owned[0].rs
 		}
-		truncated := rsList.Continue != "" || len(owned) > 10
-		rsObs.State, rsObs.ResourceVersion = "sampled", rsList.ResourceVersion
-		if truncated {
-			c.limit("Owned ReplicaSets sample was bounded; older revisions may be omitted")
+		rsObs.ResourceVersion = rsList.ResourceVersion
+		more := rsList.Continue != "" || len(rsList.Items) > 50
+		for _, r := range c.page(&rsObs, "replicasets", rsResources, len(owned), more, map[string]any{"matched_count": len(owned)}) {
+			c.addResource(r)
 		}
-		rsObs.Payload = c.json(map[string]any{"replicasets": rsResources, "matched_count": len(owned), "truncated": truncated}, &rsObs)
 		c.add(rsObs)
 	}
 
@@ -319,9 +317,9 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		c.add(obs)
 		return
 	}
-	owned := make([]*corev1.Pod, 0, len(podList.Items))
+	owned := make([]*corev1.Pod, 0, min(len(podList.Items), 50))
 	unhealthy := make([]*corev1.Pod, 0, min(len(podList.Items), 16))
-	for i := range podList.Items {
+	for i := range min(len(podList.Items), 50) {
 		item := &podList.Items[i]
 		if !isOwnedByUID(item.ObjectMeta, ownerUID) || item.Namespace != namespace {
 			continue
@@ -340,7 +338,6 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		r, st := podResourceWithStats(unhealthy[i])
 		c.addRedactStats(st)
 		sample = append(sample, r)
-		c.addResource(r)
 	}
 	for i := 0; i < len(owned) && len(sample) < 10; i++ {
 		if !isPodHealthy(owned[i]) {
@@ -349,19 +346,16 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		r, st := podResourceWithStats(owned[i])
 		c.addRedactStats(st)
 		sample = append(sample, r)
-		c.addResource(r)
 	}
-	truncated := podList.Continue != "" || len(owned) > 10
-	obs.State, obs.ResourceVersion = "sampled", podList.ResourceVersion
-	if truncated {
-		c.limit(title + " sample was bounded; additional pods may exist")
-	}
-	obs.Payload = c.json(map[string]any{
-		"pods":            sample,
+	obs.ResourceVersion = podList.ResourceVersion
+	more := podList.Continue != "" || len(podList.Items) > 50
+	retained := c.page(&obs, "pods", sample, len(owned), more, map[string]any{
 		"owned_count":     len(owned),
 		"unhealthy_count": len(unhealthy),
-		"truncated":       truncated,
-	}, &obs)
+	})
+	for _, r := range retained {
+		c.addResource(r)
+	}
 	c.add(obs)
 
 	// Capture events for up to maxDetailed failing/unready Pods within budget.

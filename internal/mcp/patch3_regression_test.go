@@ -16,9 +16,39 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 
+	"github.com/evan-ctrlai/kubix/internal/core"
 	"github.com/evan-ctrlai/kubix/internal/demo"
 	"github.com/evan-ctrlai/kubix/internal/kube"
 )
+
+func TestMCPNamespaceRetainedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		wantError     bool
+	}{
+		{"omitted", `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`, true},
+		{"empty", `{"events":[],"matched_count":0,"truncated":false}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := core.ResourceRef{Kind: "namespace", Namespace: "demo", Name: "demo"}
+			inv := core.NewKindInvestigation("namespace", "demo-cluster", "demo", ref)
+			for _, kind := range []string{"pods", "deployments", "services"} {
+				inv.AddObservation(core.Observation{Title: kind, Source: "kubernetes/" + kind, State: "unavailable", Errors: []string{"403 forbidden"}})
+			}
+			inv.AddObservation(core.Observation{Title: "Namespace Warning events", Source: "kubernetes/events", State: "sampled", Format: "json", Payload: tc.payload})
+			backend := &hugeMarkdownCollectorBackend{Backend: demo.New(), inv: inv}
+			srv := NewServer(backend, "test", true, 5*time.Second)
+			res := srv.callToolGuarded(context.Background(), "kubix_collect_bundle", json.RawMessage(`{"kind":"namespace"}`))
+			cached := srv.lookupInvestigation(inv.ID)
+			if res["isError"] != tc.wantError || (cached == nil) != tc.wantError {
+				t.Fatalf("isError=%v cached=%t", res["isError"], cached != nil)
+			}
+			if cached != nil && (cached.Outcome == nil || cached.Outcome.Status != core.StatusPartial) {
+				t.Fatalf("expected usable partial capture, got %+v", cached.Outcome)
+			}
+		})
+	}
+}
 
 func TestR11MCPCollectTypedOutcomes(t *testing.T) {
 	t.Run("missing demo deployment returns isError true", func(t *testing.T) {

@@ -17,7 +17,7 @@
     "controls_stripped": 0,
     "truncations": 0
   },
-  "summary_markdown": "**CrashLoop investigation · checkout-7d9b6-x2k9p**\n\n**Captured observations**\n- At capture, pod `checkout-7d9b6-x2k9p` was **CrashLoopBackOff**. [E8]\n- Container `checkout` has 12 restarts [E18]; last termination: Error [E22] (exit 1) [E23].\n- Previous logs · checkout report: `2026-12-17T11:57:59Z FATAL: required setting DATABASE_URL is missing`. [E34]\n- Previous logs · checkout report: `2026-12-17T11:57:59Z application exiting with code 1`. [E35]\n- Captured owning ReplicaSet `checkout-7d9b6`: Ready 0/1. [E25]\n- Captured owning Deployment `checkout`: Ready 0/1 | updated 1. [E30]\n- A related event reports: BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments. [E33]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "summary_markdown": "**CrashLoop investigation · checkout-7d9b6-x2k9p**\n\n**Captured observations**\n- At capture, pod `checkout-7d9b6-x2k9p` was **CrashLoopBackOff**. [E8]\n- Container `checkout` has 12 restarts [E18]; last termination: Error [E22] (exit 1) [E23].\n- Previous logs · checkout report: `2026-12-17T11:57:59Z FATAL: required setting DATABASE_URL is missing`. [E35]\n- Previous logs · checkout report: `2026-12-17T11:57:59Z application exiting with code 1`. [E36]\n- Captured owning ReplicaSet `checkout-7d9b6`: Ready 0/1. [E25]\n- Captured owning Deployment `checkout`: Ready 0/1 | updated 1. [E30]\n- A related event reports: BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments. [E34]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state, a bounded event page, and sampled logs are collected; no deployment history or metrics are available\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
   "investigation": {
     "id": "pod-golden-crashloop",
     "kind": "pod",
@@ -287,7 +287,7 @@
         "state": "sampled",
         "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-pod-checkout limit=30",
         "format": "json",
-        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"checkout-backoff\",\"uid\":\"uid-ev-checkout\"},\"status\":\"Warning\",\"summary\":\"BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"details\":{\"count\":12,\"created_at\":\"2026-12-17T11:58:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"checkout-7d9b6-x2k9p\",\"namespace\":\"payments\",\"uid\":\"uid-pod-checkout\"},\"last_timestamp\":\"2026-12-17T11:58:00Z\",\"message\":\"Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"reason\":\"BackOff\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-checkout\",\"truncated\":false}",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"checkout-backoff\",\"uid\":\"uid-ev-checkout\"},\"status\":\"Warning\",\"summary\":\"BackOff: Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"details\":{\"count\":12,\"created_at\":\"2026-12-17T11:58:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"checkout-7d9b6-x2k9p\",\"namespace\":\"payments\",\"uid\":\"uid-pod-checkout\"},\"last_timestamp\":\"2026-12-17T11:58:00Z\",\"message\":\"Back-off restarting failed container checkout in pod checkout-7d9b6-x2k9p_payments\",\"reason\":\"BackOff\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-checkout\",\"truncated\":false,\"warning_count\":1}",
         "notes": [
           "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
         ]
@@ -539,25 +539,31 @@
       {
         "id": "E33",
         "observation_id": "O4",
+        "label": "Pod events · warning count",
+        "json_pointer": "/warning_count"
+      },
+      {
+        "id": "E34",
+        "observation_id": "O4",
         "label": "Pod events · summary",
         "json_pointer": "/events/0/summary"
       },
       {
-        "id": "E34",
+        "id": "E35",
         "observation_id": "O6",
         "label": "Previous logs · checkout · line 2",
         "line_start": 2,
         "line_end": 2
       },
       {
-        "id": "E35",
+        "id": "E36",
         "observation_id": "O6",
         "label": "Previous logs · checkout · line 3",
         "line_start": 3,
         "line_end": 3
       },
       {
-        "id": "E36",
+        "id": "E37",
         "observation_id": "O7",
         "label": "Current logs · checkout · line 2",
         "line_start": 2,
