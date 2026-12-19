@@ -309,30 +309,11 @@ func TestR13KindSwitchClearsStaleRowsAndBlocksWrongResourceActions(t *testing.T)
 }
 
 func TestR06PickerScopeRememberedAndSynchronizedAcrossSwitches(t *testing.T) {
-	// Helper opener that mirrors cli.sessionOpener using per-context kubeconfig defaults.
-	ctxDefaults := map[string]string{
-		"prod":    "prod-default",
-		"staging": "staging-default",
-		"broken":  "broken-default",
-	}
-
 	makeFakeSession := func(req SessionScope, failCtx string) (Session, error) {
 		if req.Context == failCtx {
 			return Session{}, errors.New("cluster unreachable")
 		}
-		var effNS string
-		switch req.Mode {
-		case ScopeAllNamespaces:
-			effNS = ""
-		case ScopeExplicitNamespace:
-			effNS = req.Namespace
-		default:
-			effNS = ctxDefaults[req.Context]
-			if effNS == "" {
-				effNS = "default"
-			}
-		}
-		nb := &recordingScopeBackend{ctxName: req.Context, ns: effNS, nsNames: []string{"default", "payments", "ops", "prod-default", "staging-default"}}
+		nb := &recordingScopeBackend{ctxName: req.Context, ns: req.Namespace, nsNames: []string{"default", "payments", "ops", "prod-default", "staging-default"}}
 		return Session{Backend: nb, Investigator: &recordingInvestigator{}}, nil
 	}
 
@@ -342,14 +323,6 @@ func TestR06PickerScopeRememberedAndSynchronizedAcrossSwitches(t *testing.T) {
 		defer m.Close()
 
 		var openedScopes []SessionScope
-		m.ConfigureNamespaces(func(_ context.Context, ctxName, ns string, all bool) (Session, error) {
-			req := SessionScope{Context: ctxName, Mode: ScopeExplicitNamespace, Namespace: ns}
-			if all {
-				req = SessionScope{Context: ctxName, Mode: ScopeAllNamespaces}
-			}
-			openedScopes = append(openedScopes, req)
-			return makeFakeSession(req, "")
-		})
 		m.ConfigureContexts([]ContextChoice{
 			{Name: "prod", Namespace: "", Mode: ScopeAllNamespaces, Current: true},
 			{Name: "staging", Namespace: "", Mode: ScopeAllNamespaces},
@@ -430,14 +403,6 @@ func TestR06PickerScopeRememberedAndSynchronizedAcrossSwitches(t *testing.T) {
 
 		var opened []SessionScope
 		failBroken := true
-		m.ConfigureNamespaces(func(_ context.Context, ctxName, ns string, all bool) (Session, error) {
-			req := SessionScope{Context: ctxName, Mode: ScopeExplicitNamespace, Namespace: ns}
-			if all {
-				req = SessionScope{Context: ctxName, Mode: ScopeAllNamespaces}
-			}
-			opened = append(opened, req)
-			return makeFakeSession(req, "")
-		})
 		m.ConfigureContexts([]ContextChoice{
 			{Name: "prod", Namespace: "prod-default", Mode: ScopeContextDefault, Current: true},
 			{Name: "staging", Namespace: "staging-default", Mode: ScopeContextDefault},
@@ -533,29 +498,42 @@ func TestR06PickerScopeRememberedAndSynchronizedAcrossSwitches(t *testing.T) {
 		}
 	})
 
-	t.Run("displayed choice synchronizes with successful backend resolution", func(t *testing.T) {
-		initial := &recordingScopeBackend{ctxName: "prod", ns: "default"}
-		m := New(context.Background(), initial, &recordingInvestigator{}, false)
-		defer m.Close()
-
-		// Context choice initially displays "stale-hint", backend resolves to "resolved-ns".
-		resolved := &recordingScopeBackend{ctxName: "staging", ns: "resolved-ns"}
-		m.ConfigureContexts([]ContextChoice{
-			{Name: "prod", Namespace: "default", Mode: ScopeContextDefault, Current: true},
-			{Name: "staging", Namespace: "stale-hint", Mode: ScopeContextDefault},
-		}, func(_ context.Context, req SessionScope) (Session, error) {
-			return Session{Backend: resolved, Investigator: &recordingInvestigator{}}, nil
-		})
-		m.showContexts()
-		m.contextKey("down")
-		cmd := m.contextKey("enter")
-		_, refreshCmd := m.Update(cmd())
-		runCommand(t, m, refreshCmd)
-		if m.contexts[1].Namespace != "resolved-ns" || !m.contexts[1].Current {
-			t.Fatalf("picker did not synchronize with backend namespace: %+v", m.contexts[1])
-		}
-		if resolved.lastListNamespace() != "resolved-ns" {
-			t.Fatalf("first LIST did not use synchronized backend namespace: %q", resolved.lastListNamespace())
+	t.Run("mismatched session cannot replace the preview or read its scope", func(t *testing.T) {
+		for _, resolved := range []*recordingScopeBackend{
+			{ctxName: "staging", ns: "resolved-ns"},
+			{ctxName: "staging", ns: ""},
+			{ctxName: "another-context", ns: "stale-hint"},
+		} {
+			initial := &recordingScopeBackend{ctxName: "prod", ns: "default"}
+			m := New(context.Background(), initial, &recordingInvestigator{}, false)
+			defer m.Close()
+			rejected := closingAgent(newFakeBackend())
+			choices := []ContextChoice{
+				{Name: "prod", Namespace: "default", Mode: ScopeContextDefault, Current: true},
+				{Name: "staging", Namespace: "stale-hint", Mode: ScopeContextDefault},
+			}
+			m.ConfigureContexts(choices, func(_ context.Context, req SessionScope) (Session, error) {
+				if req.Context != "staging" || req.Mode != ScopeContextDefault || req.Namespace != "stale-hint" {
+					t.Fatalf("opener lost displayed scope: %+v", req)
+				}
+				return Session{Backend: resolved, Investigator: rejected}, nil
+			})
+			m.turns = []turn{{question: "retain this draft"}}
+			m.showContexts()
+			m.contextKey("down")
+			if !strings.Contains(ansi.Strip(m.View()), "namespace: stale-hint") {
+				t.Fatal("missing preview")
+			}
+			result := m.contextKey("enter")()
+			_, refresh := m.Update(result)
+			runCommand(t, m, refresh)
+			if len(resolved.listScopes) != 0 || initial.lastListNamespace() != "default" || m.backend != initial {
+				t.Fatalf("opened %s/%q after previewing staging/stale-hint: candidate reads=%v, original reads=%v", resolved.ctxName, resolved.ns, resolved.listScopes, initial.listScopes)
+			}
+			assertClosed(t, rejected)
+			if m.contexts[0] != choices[0] || m.contexts[1] != choices[1] || len(m.turns) != 1 || m.turns[0].question != "retain this draft" {
+				t.Fatalf("scope rejection lost previous session: %+v", m.contexts)
+			}
 		}
 	})
 

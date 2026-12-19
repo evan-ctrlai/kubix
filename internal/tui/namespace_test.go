@@ -43,10 +43,6 @@ func TestNamespaceSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	old := closingAgent(b.fakeBackend)
 	m := New(context.Background(), b, old, false)
 	defer m.Close()
-	m.ConfigureContexts([]ContextChoice{{Name: "test-context", Namespace: "demo", Current: true}}, func(context.Context, SessionScope) (Session, error) {
-		return Session{}, errors.New("unused")
-	})
-
 	oldCtx := m.ctx
 	m.setResources(b.resources)
 	m.turns = []turn{{question: "old", answer: "old"}}
@@ -57,10 +53,9 @@ func TestNamespaceSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 
 	nextBackend := &nsBackend{fakeBackend: newFakeBackend(), ns: "payments"}
 	nextAgent := closingAgent(nextBackend.fakeBackend)
-	var gotCtx, gotNS string
-	var gotAll bool
-	m.ConfigureNamespaces(func(_ context.Context, ctxName, ns string, all bool) (Session, error) {
-		gotCtx, gotNS, gotAll = ctxName, ns, all
+	var got SessionScope
+	m.ConfigureContexts([]ContextChoice{{Name: "test-context", Namespace: "demo", Current: true}}, func(_ context.Context, req SessionScope) (Session, error) {
+		got = req
 		return Session{Backend: nextBackend, Investigator: nextAgent}, nil
 	})
 
@@ -97,8 +92,8 @@ func TestNamespaceSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	if m.backend != nextBackend || m.investigator != nextAgent || refresh == nil || m.switching || m.namespaceMenu {
 		t.Fatal("namespace switch did not activate new session")
 	}
-	if gotCtx != "test-context" || gotNS != "payments" || gotAll {
-		t.Fatalf("unexpected opener args: ctx=%q ns=%q all=%v", gotCtx, gotNS, gotAll)
+	if got.Context != "test-context" || got.Namespace != "payments" || got.Mode != ScopeExplicitNamespace {
+		t.Fatalf("unexpected opener args: %+v", got)
 	}
 	if m.contexts[0].Namespace != "payments" {
 		t.Fatalf("context choice namespace not updated: %q", m.contexts[0].Namespace)
@@ -120,11 +115,11 @@ func TestNamespaceSwitchExplicitTypingWhenListingForbidden(t *testing.T) {
 	opened := ""
 	nextBackend := &nsBackend{fakeBackend: newFakeBackend(), ns: "staging-app"}
 	nextAgent := closingAgent(nextBackend.fakeBackend)
-	m.ConfigureNamespaces(func(_ context.Context, _, ns string, all bool) (Session, error) {
-		if all {
-			return Session{}, errors.New("unexpected all-namespaces")
+	m.ConfigureContexts(nil, func(_ context.Context, req SessionScope) (Session, error) {
+		if req.Mode != ScopeExplicitNamespace {
+			return Session{}, errors.New("expected explicit namespace")
 		}
-		opened = ns
+		opened = req.Namespace
 		return Session{Backend: nextBackend, Investigator: nextAgent}, nil
 	})
 
@@ -165,7 +160,7 @@ func TestNamespaceSwitchAllNamespacesCancelAndFailure(t *testing.T) {
 	}
 
 	// Failed switch retains previous backend.
-	m.ConfigureNamespaces(func(context.Context, string, string, bool) (Session, error) {
+	m.ConfigureContexts(nil, func(context.Context, SessionScope) (Session, error) {
 		return Session{}, errors.New("cluster unreachable")
 	})
 	runCommand(t, m, m.showNamespaces())
@@ -179,7 +174,7 @@ func TestNamespaceSwitchAllNamespacesCancelAndFailure(t *testing.T) {
 	abandoned := closingAgent(newFakeBackend())
 	started, release := make(chan struct{}), make(chan struct{})
 	result := make(chan tea.Msg, 1)
-	m.ConfigureNamespaces(func(context.Context, string, string, bool) (Session, error) {
+	m.ConfigureContexts(nil, func(context.Context, SessionScope) (Session, error) {
 		close(started)
 		<-release
 		return Session{Backend: abandoned.backend, Investigator: abandoned}, nil
@@ -201,8 +196,8 @@ func TestNamespaceSwitchAllNamespacesCancelAndFailure(t *testing.T) {
 	allBackend := &nsBackend{fakeBackend: newFakeBackend(), ns: ""}
 	allAgent := closingAgent(allBackend.fakeBackend)
 	sawAll := false
-	m.ConfigureNamespaces(func(_ context.Context, _, ns string, all bool) (Session, error) {
-		sawAll = all && ns == ""
+	m.ConfigureContexts(nil, func(_ context.Context, req SessionScope) (Session, error) {
+		sawAll = req.Mode == ScopeAllNamespaces && req.Namespace == ""
 		return Session{Backend: allBackend, Investigator: allAgent}, nil
 	})
 	runCommand(t, m, m.showNamespaces())
@@ -221,7 +216,7 @@ func TestNamespaceMenuViewportBounds(t *testing.T) {
 	b := &nsBackend{fakeBackend: newFakeBackend(), ns: "default", nsNames: names, nsLimited: true}
 	m := New(context.Background(), b, &fakeInvestigator{backend: b.fakeBackend}, false)
 	defer m.Close()
-	m.ConfigureNamespaces(func(context.Context, string, string, bool) (Session, error) { return Session{}, nil })
+	m.ConfigureContexts(nil, func(context.Context, SessionScope) (Session, error) { return Session{}, nil })
 	runCommand(t, m, m.showNamespaces())
 	for _, size := range [][2]int{{65, 22}, {140, 44}} {
 		m.resize(size[0], size[1])

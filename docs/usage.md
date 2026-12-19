@@ -72,8 +72,9 @@ Use `--all-namespaces` to explicitly expand the scope of namespaced resources.
 Nodes are cluster-scoped, and access still depends on your Kubernetes
 permissions.
 
-Press **Ctrl+K** to choose a context in the loaded kubeconfig; Enter opens it
-and Esc cancels. Press **Ctrl+N** to switch namespace scope within the active
+Press **Ctrl+K** to choose a context. Enter opens the namespace shown in the
+picker, even if its kubeconfig default has changed. Esc cancels. Restart Kubix
+to reload context defaults. Press **Ctrl+N** to switch namespace scope within the active
 context (including explicitly expanding to all namespaces). When RBAC allows
 listing namespaces, **Ctrl+N** shows a bounded first page of up to 100
 namespaces; when listing is denied (`403`), you can still type any known

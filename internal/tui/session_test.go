@@ -52,8 +52,8 @@ func TestContextSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	m.pageHistory = []string{""}
 	m.evidenceMenu = true
 	ag, lg, dg := m.askGeneration, m.listGeneration, m.detailGeneration
-	next := newFakeBackend()
-	a := closingAgent(next)
+	next := &recordingScopeBackend{ctxName: "next", ns: "other"}
+	a := closingAgent(newFakeBackend())
 	m.ConfigureContexts([]ContextChoice{{Name: "next", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) { return Session{next, a}, nil })
 	m.showContexts()
 	cmd := m.contextKey("enter")
@@ -182,7 +182,7 @@ func TestContextMenuViewportAndScope(t *testing.T) {
 	m, _, _ := testModel(t)
 	choices := make([]ContextChoice, 25)
 	for i := range choices {
-		choices[i] = ContextChoice{Name: fmt.Sprintf("context-%02d-", i) + strings.Repeat("x", 160), Namespace: ""}
+		choices[i] = ContextChoice{Name: fmt.Sprintf("context-%02d-", i) + strings.Repeat("x", 160), Mode: ScopeAllNamespaces}
 	}
 	m.ConfigureContexts(choices, func(context.Context, SessionScope) (Session, error) { return Session{}, nil })
 	m.showContexts()
@@ -215,10 +215,10 @@ func TestRepeatedContextSwitchCleanup(t *testing.T) {
 	m := New(context.Background(), b, initial, false)
 	defer m.Close()
 	made := []*closingInvestigator{}
-	m.ConfigureContexts([]ContextChoice{{Name: "one"}, {Name: "two"}}, func(context.Context, SessionScope) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "one", Namespace: "demo"}, {Name: "two", Namespace: "demo"}}, func(_ context.Context, req SessionScope) (Session, error) {
 		a := closingAgent(newFakeBackend())
 		made = append(made, a)
-		return Session{a.backend, a}, nil
+		return Session{&recordingScopeBackend{ctxName: req.Context, ns: req.Namespace}, a}, nil
 	})
 	for i := 0; i < 4; i++ {
 		m.showContexts()
@@ -282,13 +282,14 @@ func TestFailedOrCancelledContextSwitchRestoresSession(t *testing.T) {
 
 	// Successful switch permanently discards the saved snapshot.
 	okNext := closingAgent(newFakeBackend())
+	okBackend := &recordingScopeBackend{ctxName: "ok", ns: "other"}
 	m.ConfigureContexts([]ContextChoice{{Name: "ok", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) {
-		return Session{okNext.backend, okNext}, nil
+		return Session{okBackend, okNext}, nil
 	})
 	m.showContexts()
 	cmd = m.contextKey("enter")
 	m.Update(cmd())
-	if m.backend != okNext.backend || len(m.turns) != 0 || m.captured != nil || m.pendingRestore != nil {
+	if m.backend != okBackend || len(m.turns) != 0 || m.captured != nil || m.pendingRestore != nil {
 		t.Fatal("successful switch retained old session data")
 	}
 }
@@ -297,6 +298,7 @@ func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
 	m, _, _ := testModel(t)
 	m.resize(120, 36)
 	next := closingAgent(newFakeBackend())
+	backend := &recordingScopeBackend{ctxName: "ctx-b", ns: "ns-b"}
 	m.ConfigureContexts([]ContextChoice{
 		{Name: "ctx-a", Namespace: "ns-a", Current: true},
 		{Name: "ctx-b", Namespace: "ns-b"},
@@ -305,7 +307,7 @@ func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
 		if req.Context != "ctx-b" {
 			return Session{}, errors.New("unexpected context")
 		}
-		return Session{next.backend, next}, nil
+		return Session{backend, next}, nil
 	})
 	m.showContexts()
 	m.contextKey("j")
@@ -327,7 +329,7 @@ func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
 		t.Fatal("clicking context item did not start switch")
 	}
 	m.Update(cmd())
-	if m.backend != next.backend {
+	if m.backend != backend {
 		t.Fatal("mouse context selection did not activate chosen context")
 	}
 }

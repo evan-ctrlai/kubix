@@ -38,12 +38,9 @@ type turn struct {
 type Model struct {
 	rootCtx                                                                    context.Context
 	contexts                                                                   []ContextChoice
-	contextScopes                                                              map[string]SessionScope
 	openSession                                                                SessionOpener
-	openNamespace                                                              NamespaceSessionOpener
-	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch              bool
+	contextMenu, namespaceMenu, switching                                      bool
 	contextChoice                                                              int
-	pendingSwitchIndex                                                         int
 	pendingSwitchScope                                                         SessionScope
 	namespaceInput                                                             textinput.Model
 	namespaceChoices                                                           []string

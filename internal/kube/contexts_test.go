@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 const contextFixture = `apiVersion: v1
@@ -56,6 +59,36 @@ func TestContextMetadataDiscoveryDoesNotResolveAuthOrContactCluster(t *testing.T
 	after, _ := os.ReadFile(path)
 	if string(after) != data {
 		t.Fatal("discovery changed kubeconfig")
+	}
+}
+
+func TestContextDiscoveryAndOpenDoNotMigrateHomeConfig(t *testing.T) {
+	// client-go checks legacy files even when an explicit path was supplied.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	original := clientcmd.RecommendedHomeFile
+	t.Cleanup(func() { clientcmd.RecommendedHomeFile = original })
+	destination := filepath.Join(home, "migration-target")
+	clientcmd.RecommendedHomeFile = destination
+	legacy := clientcmd.NewDefaultClientConfigLoadingRules().MigrationRules[destination]
+	if !strings.HasPrefix(legacy, home+string(os.PathSeparator)) {
+		t.Fatalf("legacy path escaped test home: %s", legacy)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(contextFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := writeContextFixture(t, contextFixture)
+	if _, err := ListContexts(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewScoped("alpha", path, ScopeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("read-only kubeconfig loading created or touched migration target: %v", err)
 	}
 }
 
