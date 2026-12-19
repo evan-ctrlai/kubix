@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/evan-ctrlai/kubix/internal/agent"
@@ -253,7 +252,7 @@ func runCollect(ctx context.Context, opts Options, backend core.Backend, stdout,
 		return 1
 	}
 
-	if err := writeCLIOutput(opts.OutPath, output, stdout); err != nil {
+	if err := writeCLIOutputCtx(collectCtx, opts.OutPath, output, stdout); err != nil {
 		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
 		return 1
 	}
@@ -342,7 +341,7 @@ func runAsk(ctx context.Context, opts Options, backend core.Backend, settings co
 		return 1
 	}
 
-	if err := writeCLIOutput(opts.OutPath, output, stdout); err != nil {
+	if err := writeCLIOutputCtx(ctx, opts.OutPath, output, stdout); err != nil {
 		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
 		return 1
 	}
@@ -351,12 +350,4 @@ func runAsk(ctx context.Context, opts Options, backend core.Backend, settings co
 
 func hasCapturedObservation(inv *core.Investigation) bool {
 	return core.EvaluateInvestigationOutcome(inv).Usable
-}
-
-func writeCLIOutput(path string, data []byte, stdout io.Writer) error {
-	if strings.TrimSpace(path) == "" {
-		_, err := stdout.Write(data)
-		return err
-	}
-	return os.WriteFile(path, data, 0600)
 }

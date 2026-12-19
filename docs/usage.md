@@ -126,6 +126,8 @@ Exit codes:
 
 Stream separation: machine-readable output (`--format json`) is written exclusively to `stdout`; progress updates and error diagnostics go to `stderr`.
 
+File output (`--out`): both `kubix collect` and `kubix ask` fully encode output in memory and verify a usable outcome before staging a temporary file in the destination directory and replacing the target path. On failure, cancellation, or timeout, the previous destination file is preserved and temporary staging files are removed. On POSIX systems, staged files are restricted to mode `0600` and replaced atomically via `rename(2)`; on Windows, existing files are replaced via `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING`) without deleting the target first, and file permissions inherit the destination directory's NTFS ACLs (store outputs in a private user directory).
+
 Redaction and sanitization counters separate credential redactions (`secrets_redacted` + `sensitive_keys_redacted`, shown as `<N> redacted` in the bundle header) from non-secret sanitization (`controls_stripped` + `truncations`, shown separately so size truncations never inflate displayed redaction counts). Counters are accumulated once when cluster fields and logs are projected and remain immutable across repeated rendering.
 
 ## Local Read-Only MCP Server (`kubix mcp`)
