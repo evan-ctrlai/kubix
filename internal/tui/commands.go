@@ -15,6 +15,7 @@ import (
 
 type listResultMsg struct {
 	generation uint64
+	kind       string
 	resources  []core.Resource
 	errors     []string
 	limited    bool
@@ -95,10 +96,10 @@ func listCommand(ctx context.Context, backend core.Backend, generation uint64, k
 	return func() (message tea.Msg) {
 		defer func() {
 			if recover() != nil {
-				message = listResultMsg{generation: generation, errors: []string{"Unable to refresh. Check context, scope, and read permissions."}}
+				message = listResultMsg{generation: generation, kind: kind, errors: []string{"Unable to refresh. Check context, scope, and read permissions."}}
 			}
 		}()
-		result := listResultMsg{generation: generation}
+		result := listResultMsg{generation: generation, kind: kind}
 		if kind != "discovered" {
 			var read core.ToolResult
 			if pager, ok := backend.(core.ResourcePageReader); ok {

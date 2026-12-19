@@ -43,7 +43,7 @@ func TestNamespaceSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	old := closingAgent(b.fakeBackend)
 	m := New(context.Background(), b, old, false)
 	defer m.Close()
-	m.ConfigureContexts([]ContextChoice{{Name: "test-context", Namespace: "demo", Current: true}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "test-context", Namespace: "demo", Current: true}}, func(context.Context, SessionScope) (Session, error) {
 		return Session{}, errors.New("unused")
 	})
 

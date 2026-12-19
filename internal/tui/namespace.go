@@ -169,6 +169,8 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 			m.switchCancel = nil
 			m.switching = false
 			m.pendingNamespaceSwitch = false
+			m.pendingSwitchIndex = -1
+			m.pendingSwitchScope = SessionScope{}
 			m.restoreSession()
 			m.activity = "Namespace switch cancelled; previous scope retained"
 			return m.refresh()
@@ -215,12 +217,18 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 
 func (m *Model) beginNamespaceSwitch(namespace string, allNamespaces bool) tea.Cmd {
 	contextName := m.backend.ContextName()
+	reqScope := SessionScope{Context: contextName, Mode: ScopeExplicitNamespace, Namespace: namespace}
+	if allNamespaces {
+		reqScope = SessionScope{Context: contextName, Mode: ScopeAllNamespaces}
+	}
 	m.pendingRestore = m.snapshotSession()
 	m.clearSessionView()
 	m.namespaceMenu = true
 	m.namespaceInput.Blur()
 	m.switching = true
 	m.pendingNamespaceSwitch = true
+	m.pendingSwitchIndex = -1
+	m.pendingSwitchScope = reqScope
 	m.switchGeneration++
 	ctx, cancel := context.WithCancel(m.rootCtx)
 	m.switchCancel = cancel

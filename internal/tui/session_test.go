@@ -54,7 +54,7 @@ func TestContextSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	ag, lg, dg := m.askGeneration, m.listGeneration, m.detailGeneration
 	next := newFakeBackend()
 	a := closingAgent(next)
-	m.ConfigureContexts([]ContextChoice{{Name: "next", Namespace: "other"}}, func(context.Context, string) (Session, error) { return Session{next, a}, nil })
+	m.ConfigureContexts([]ContextChoice{{Name: "next", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) { return Session{next, a}, nil })
 	m.showContexts()
 	cmd := m.contextKey("enter")
 	if oldCtx.Err() == nil {
@@ -82,7 +82,7 @@ func TestContextSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 }
 func TestContextCancelFailureAndAbandonedSuccessCleanup(t *testing.T) {
 	m, b, _ := testModel(t)
-	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, string) (Session, error) { return Session{}, errors.New("secret error") })
+	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, SessionScope) (Session, error) { return Session{}, errors.New("secret error") })
 	m.showContexts()
 	m.contextKey("esc")
 	if m.contextMenu {
@@ -98,7 +98,7 @@ func TestContextCancelFailureAndAbandonedSuccessCleanup(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	result := make(chan tea.Msg, 1)
-	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, SessionScope) (Session, error) {
 		close(started)
 		<-release
 		return Session{a.backend, a}, nil
@@ -117,7 +117,7 @@ func TestContextCancelFailureAndAbandonedSuccessCleanup(t *testing.T) {
 	}
 	// A completed result that is never delivered must still release on quit.
 	a2 := closingAgent(newFakeBackend())
-	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, string) (Session, error) { return Session{a2.backend, a2}, nil })
+	m.ConfigureContexts([]ContextChoice{{Name: "next"}}, func(context.Context, SessionScope) (Session, error) { return Session{a2.backend, a2}, nil })
 	m.showContexts()
 	cmd = m.contextKey("enter")
 	_ = cmd()
@@ -184,7 +184,7 @@ func TestContextMenuViewportAndScope(t *testing.T) {
 	for i := range choices {
 		choices[i] = ContextChoice{Name: fmt.Sprintf("context-%02d-", i) + strings.Repeat("x", 160), Namespace: ""}
 	}
-	m.ConfigureContexts(choices, func(context.Context, string) (Session, error) { return Session{}, nil })
+	m.ConfigureContexts(choices, func(context.Context, SessionScope) (Session, error) { return Session{}, nil })
 	m.showContexts()
 	m.contextChoice = 23
 	for _, size := range [][2]int{{65, 22}, {140, 44}} {
@@ -215,7 +215,7 @@ func TestRepeatedContextSwitchCleanup(t *testing.T) {
 	m := New(context.Background(), b, initial, false)
 	defer m.Close()
 	made := []*closingInvestigator{}
-	m.ConfigureContexts([]ContextChoice{{Name: "one"}, {Name: "two"}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "one"}, {Name: "two"}}, func(context.Context, SessionScope) (Session, error) {
 		a := closingAgent(newFakeBackend())
 		made = append(made, a)
 		return Session{a.backend, a}, nil
@@ -245,7 +245,7 @@ func TestFailedOrCancelledContextSwitchRestoresSession(t *testing.T) {
 	wantKind := m.kind
 
 	// Failed switch clears visible state while in flight, then restores previous session.
-	m.ConfigureContexts([]ContextChoice{{Name: "broken", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "broken", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) {
 		return Session{}, errors.New("unreachable")
 	})
 	m.showContexts()
@@ -262,7 +262,7 @@ func TestFailedOrCancelledContextSwitchRestoresSession(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	next := closingAgent(newFakeBackend())
-	m.ConfigureContexts([]ContextChoice{{Name: "slow", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "slow", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) {
 		close(started)
 		<-release
 		return Session{next.backend, next}, nil
@@ -282,7 +282,7 @@ func TestFailedOrCancelledContextSwitchRestoresSession(t *testing.T) {
 
 	// Successful switch permanently discards the saved snapshot.
 	okNext := closingAgent(newFakeBackend())
-	m.ConfigureContexts([]ContextChoice{{Name: "ok", Namespace: "other"}}, func(context.Context, string) (Session, error) {
+	m.ConfigureContexts([]ContextChoice{{Name: "ok", Namespace: "other"}}, func(context.Context, SessionScope) (Session, error) {
 		return Session{okNext.backend, okNext}, nil
 	})
 	m.showContexts()
@@ -301,8 +301,8 @@ func TestContextMenuVimKeysAndMouseSelection(t *testing.T) {
 		{Name: "ctx-a", Namespace: "ns-a", Current: true},
 		{Name: "ctx-b", Namespace: "ns-b"},
 		{Name: "ctx-c", Namespace: "ns-c"},
-	}, func(_ context.Context, name string) (Session, error) {
-		if name != "ctx-b" {
+	}, func(_ context.Context, req SessionScope) (Session, error) {
+		if req.Context != "ctx-b" {
 			return Session{}, errors.New("unexpected context")
 		}
 		return Session{next.backend, next}, nil

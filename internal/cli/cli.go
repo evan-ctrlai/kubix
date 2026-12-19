@@ -237,13 +237,21 @@ func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			contexts := make([]tui.ContextChoice, 0, len(choices))
 			for _, choice := range choices {
 				namespace := choice.Namespace
+				mode := tui.ScopeContextDefault
 				if opts.NamespaceExplicit {
 					namespace = opts.Namespace
+					mode = tui.ScopeExplicitNamespace
 				}
 				if opts.AllNamespaces {
 					namespace = ""
+					mode = tui.ScopeAllNamespaces
 				}
-				contexts = append(contexts, tui.ContextChoice{Name: choice.Name, Namespace: namespace, Current: choice.Name == backend.ContextName()})
+				contexts = append(contexts, tui.ContextChoice{
+					Name:      choice.Name,
+					Namespace: namespace,
+					Mode:      mode,
+					Current:   choice.Name == backend.ContextName(),
+				})
 			}
 			workspace.ConfigureContexts(contexts, sessionOpener(opts, settings))
 		}
@@ -257,13 +265,27 @@ func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// sessionOpener constructs independent context sessions; the TUI owns their lifetime.
+// sessionOpener constructs independent context sessions using the exact
+// effective context and scope requested by the TUI; the TUI owns their lifetime.
 func sessionOpener(opts Options, settings config.ModelSettings) tui.SessionOpener {
-	return func(sessionCtx context.Context, name string) (tui.Session, error) {
+	return func(sessionCtx context.Context, req tui.SessionScope) (tui.Session, error) {
 		if err := sessionCtx.Err(); err != nil {
 			return tui.Session{}, err
 		}
-		selected, err := kube.NewScoped(name, opts.Kubeconfig, kube.ScopeOptions{Namespace: opts.Namespace, NamespaceExplicit: opts.NamespaceExplicit, AllNamespaces: opts.AllNamespaces})
+		targetContext := req.Context
+		if targetContext == "in-cluster" && opts.Kubeconfig == "" && opts.Context == "" {
+			targetContext = ""
+		}
+		var scope kube.ScopeOptions
+		switch req.Mode {
+		case tui.ScopeAllNamespaces:
+			scope = kube.ScopeOptions{AllNamespaces: true}
+		case tui.ScopeExplicitNamespace:
+			scope = kube.ScopeOptions{Namespace: req.Namespace, NamespaceExplicit: true}
+		default:
+			scope = kube.ScopeOptions{}
+		}
+		selected, err := kube.NewScoped(targetContext, opts.Kubeconfig, scope)
 		if err != nil {
 			return tui.Session{}, err
 		}
@@ -282,27 +304,19 @@ func sessionOpener(opts Options, settings config.ModelSettings) tui.SessionOpene
 // namespaceSessionOpener constructs an independent session for the active
 // context with a new namespace scope without writing kubeconfig.
 func namespaceSessionOpener(opts Options, settings config.ModelSettings) tui.NamespaceSessionOpener {
+	open := sessionOpener(opts, settings)
 	return func(sessionCtx context.Context, contextName, namespace string, allNamespaces bool) (tui.Session, error) {
-		if err := sessionCtx.Err(); err != nil {
-			return tui.Session{}, err
+		req := tui.SessionScope{
+			Context:   contextName,
+			Mode:      tui.ScopeExplicitNamespace,
+			Namespace: namespace,
 		}
-		targetContext := contextName
-		if targetContext == "in-cluster" && opts.Kubeconfig == "" && opts.Context == "" {
-			targetContext = ""
+		if allNamespaces {
+			req = tui.SessionScope{
+				Context: contextName,
+				Mode:    tui.ScopeAllNamespaces,
+			}
 		}
-		scope := kube.ScopeOptions{Namespace: namespace, NamespaceExplicit: !allNamespaces, AllNamespaces: allNamespaces}
-		selected, err := kube.NewScoped(targetContext, opts.Kubeconfig, scope)
-		if err != nil {
-			return tui.Session{}, err
-		}
-		if err := sessionCtx.Err(); err != nil {
-			return tui.Session{}, err
-		}
-		next := agent.New(selected, settings, false)
-		if err := sessionCtx.Err(); err != nil {
-			next.Close()
-			return tui.Session{}, err
-		}
-		return tui.Session{Backend: selected, Investigator: next}, nil
+		return open(sessionCtx, req)
 	}
 }
