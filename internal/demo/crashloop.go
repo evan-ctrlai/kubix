@@ -21,7 +21,15 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 	}
 	i := core.NewInvestigation(b.ContextName(), target.Namespace, target)
 	i.Limitations = []string{"This capture is kept in memory for this session; it is not a historical or atomic cluster snapshot."}
-	defer func() { i.FinishedAt = time.Now().UTC() }()
+	defer func() {
+		i.FinishedAt = time.Now().UTC()
+		if out := core.OutcomeFromContextErr(ctx.Err()); out != nil {
+			i.Outcome = out
+			return
+		}
+		out := core.EvaluateInvestigationOutcome(i)
+		i.Outcome = &out
+	}()
 	notify := func(message string) {
 		if onEvent != nil {
 			onEvent(message)

@@ -767,9 +767,7 @@ func (m *Model) openKindMenu() {
 }
 
 func (m *Model) chooseKind() tea.Cmd {
-	m.kindMenu = false
-	m.kind = resourceKinds[m.kindChoice]
-	return m.refresh()
+	return m.switchKind(resourceKinds[m.kindChoice])
 }
 
 func (m *Model) kindMenuView() string {

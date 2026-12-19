@@ -38,10 +38,13 @@ type turn struct {
 type Model struct {
 	rootCtx                                                                    context.Context
 	contexts                                                                   []ContextChoice
+	contextScopes                                                              map[string]SessionScope
 	openSession                                                                SessionOpener
 	openNamespace                                                              NamespaceSessionOpener
 	contextMenu, namespaceMenu, switching, pendingNamespaceSwitch              bool
 	contextChoice                                                              int
+	pendingSwitchIndex                                                         int
+	pendingSwitchScope                                                         SessionScope
 	namespaceInput                                                             textinput.Model
 	namespaceChoices                                                           []string
 	namespaceChoice                                                            int
@@ -167,7 +170,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleNamespaceList(msg)
 		return m, nil
 	case listResultMsg:
-		if msg.generation != m.listGeneration {
+		if msg.generation != m.listGeneration || (msg.kind != "" && msg.kind != m.kind) {
 			return m, nil
 		}
 		m.listLoading = false
@@ -178,6 +181,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(msg.resources) > 0 || len(msg.errors) == 0 {
 			m.setResources(msg.resources)
+		}
+		if len(m.resources) == 0 && len(msg.errors) == 0 && m.captured == nil {
+			m.setDetail("No resources to inspect.")
 		}
 		m.listNotice = fmt.Sprintf("%d resources · Enter details · l logs", len(m.resources))
 		if msg.limited {
@@ -191,6 +197,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(msg.errors) > 0 {
 			m.listNotice = oneLine(strings.Join(msg.errors, "; "), 500)
+			if len(m.resources) == 0 && m.captured == nil && m.selected == nil {
+				m.setDetail("Unable to load " + kindLabel(m.kind) + ". Press Ctrl+R to retry.")
+			}
 		}
 		return m, nil
 	case detailResultMsg:
@@ -233,6 +242,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pageCursor, m.nextCursor, m.pageHistory = "", "", nil
 			m.listLoading = false
 			m.kind = "discovered"
+			m.syncKindChoice()
 			m.setResources(msg.answer.Resources)
 			m.discovered = refsFrom(m.resources)
 			m.listNotice = fmt.Sprintf("%d discovered resources · Enter details", len(m.resources))
@@ -499,6 +509,48 @@ func (m *Model) loadPage() tea.Cmd {
 	return listCommand(ctx, m.backend, m.listGeneration, m.kind, m.backend.Namespace(), refs, m.pageCursor)
 }
 
+func (m *Model) syncKindChoice() {
+	for i, kind := range resourceKinds {
+		if kind == m.kind {
+			m.kindChoice = i
+			return
+		}
+	}
+}
+
+func (m *Model) clearKindSelection() {
+	if m.detailCancel != nil {
+		m.detailCancel()
+		m.detailCancel = nil
+	}
+	m.detailGeneration++
+	m.resources = nil
+	m.selected = nil
+	m.cursor = -1
+	m.tableTop = 0
+	m.containers = nil
+	m.container = ""
+	m.containerChosen = false
+	if m.captured == nil {
+		m.inspectorMode = "details"
+		m.setDetail("Loading " + kindLabel(m.kind) + "…")
+	}
+}
+
+func (m *Model) switchKind(nextKind string) tea.Cmd {
+	m.kindMenu = false
+	if nextKind == "" {
+		return nil
+	}
+	if nextKind == m.kind {
+		return m.refresh()
+	}
+	m.kind = nextKind
+	m.syncKindChoice()
+	m.clearKindSelection()
+	return m.refresh()
+}
+
 func (m *Model) cycleKind() tea.Cmd {
 	index := 0
 	for i, kind := range resourceKinds {
@@ -511,8 +563,7 @@ func (m *Model) cycleKind() tea.Cmd {
 	if resourceKinds[index] == "discovered" && len(m.discovered) == 0 {
 		index = 0
 	}
-	m.kind = resourceKinds[index]
-	return m.refresh()
+	return m.switchKind(resourceKinds[index])
 }
 
 func (m *Model) inspect(mode string) tea.Cmd {

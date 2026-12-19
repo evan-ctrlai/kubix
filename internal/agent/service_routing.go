@@ -44,21 +44,26 @@ func routingPodTarget(question, namespace string) (string, error) {
 // Three reads maximum: exact Service, a named Pod OR a server-selector Pod page,
 // and a Service-specific EndpointSlice page. No mutation or model is required.
 func (i *Investigator) investigateServiceRouting(ctx context.Context, question string, selected core.ResourceRef, onEvent func(string)) core.Answer {
+	question = SanitizeQuestion(question)
 	if selected.Kind != "services" || selected.Name == "" || selected.Namespace == "" || len(selected.Name) > 253 || len(selected.Namespace) > 63 {
-		return core.Answer{Text: "Select a Service with an explicit name and namespace."}
+		msg := "Select a Service with an explicit name and namespace."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if scope := i.backend.Namespace(); scope != "" && selected.Namespace != scope {
-		return core.Answer{Text: "The selected Service is outside the configured namespace scope."}
+		msg := "The selected Service is outside the configured namespace scope."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if err := checkRoutingServiceIntent(question, selected); err != nil {
-		return core.Answer{Text: err.Error() + "; no reads were made."}
+		msg := err.Error() + "; no reads were made."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	target, err := routingPodTarget(question, selected.Namespace)
 	if err != nil {
-		return core.Answer{Text: err.Error() + "; no reads were made."}
+		msg := err.Error() + "; no reads were made."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if ctx.Err() != nil {
-		return core.Answer{Text: "Investigation cancelled or reached its time budget."}
+		return core.Answer{Question: question, Text: "Investigation cancelled or reached its time budget.", Outcome: *core.OutcomeFromContextErr(ctx.Err())}
 	}
 	resources := map[string]core.Resource{}
 	order := []string{}
@@ -76,7 +81,7 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 		}
 	}
 	scopeNote := ""
-	finish := func(note string) core.Answer {
+	finish := func(note string, outcome core.OperationOutcome) core.Answer {
 		text := collectedEvidenceSummary(resources, order, refs, evidence, target != "")
 		text = strings.Replace(text, "The model did not cite its retrieved resources. Its answer was discarded.", "Read-only routing inspection of the selected Service. No model diagnosis was requested.", 1)
 		if scopeNote != "" {
@@ -98,7 +103,7 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 		if len(legend) > 0 {
 			text += "\n\n" + strings.Join(legend, "\n")
 		}
-		return core.Answer{Text: redact.Text(text, 16000), Resources: result, Evidence: evidence}
+		return core.Answer{Question: question, Text: redact.Text(text, 16000), Resources: result, Evidence: evidence, Outcome: outcome}
 	}
 	read := func(tool string, args map[string]any) core.ToolResult {
 		raw, _ := json.Marshal(args)
@@ -108,14 +113,17 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 	svc := read("get_resource", map[string]any{"kind": "services", "namespace": selected.Namespace, "name": selected.Name})
 	if len(svc.Errors) > 0 {
 		add(svc)
-		return finish("The selected Service could not be verified; no routing comparison was made.")
+		return finish("The selected Service could not be verified; no routing comparison was made.",
+			core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "selected Service could not be verified", Gaps: svc.Errors})
 	}
 	if len(svc.Resources) != 1 {
-		return core.Answer{Text: "The selected Service read did not return one exact identity; no routing comparison was made.", Evidence: []core.ToolResult{svc}}
+		msg := "The selected Service read did not return one exact identity; no routing comparison was made."
+		return core.Answer{Question: question, Text: msg, Evidence: []core.ToolResult{svc}, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: msg}}
 	}
 	actual := svc.Resources[0].Ref
 	if actual.Kind != selected.Kind || actual.Namespace != selected.Namespace || actual.Name != selected.Name || actual.UID == "" || (selected.UID != "" && actual.UID != selected.UID) {
-		return core.Answer{Text: "The selected Service identity changed or could not be verified. Refresh and select it again; no routing comparison was made.", Evidence: []core.ToolResult{svc}}
+		msg := "The selected Service identity changed or could not be verified. Refresh and select it again; no routing comparison was made."
+		return core.Answer{Question: question, Text: msg, Evidence: []core.ToolResult{svc}, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: msg}}
 	}
 	add(svc)
 	selector, hasSelector := stringFields(svc.Resources[0].Details["selector"])
@@ -125,7 +133,7 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 	}
 	for _, kind := range []string{"pods", "endpointslices"} {
 		if ctx.Err() != nil {
-			return finish("Investigation cancelled or reached its time budget; the following evidence is incomplete.")
+			return finish("Investigation cancelled or reached its time budget; the following evidence is incomplete.", *core.OutcomeFromContextErr(ctx.Err()))
 		}
 		var result core.ToolResult
 		serverFiltered := false
@@ -187,9 +195,16 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 		add(result)
 	}
 	if ctx.Err() != nil {
-		return finish("Investigation cancelled or reached its time budget; the following evidence is incomplete.")
+		return finish("Investigation cancelled or reached its time budget; the following evidence is incomplete.", *core.OutcomeFromContextErr(ctx.Err()))
 	}
-	return finish("")
+	var gaps []string
+	for _, ev := range evidence {
+		gaps = append(gaps, ev.Errors...)
+	}
+	if len(gaps) > 0 {
+		return finish("", core.OperationOutcome{Status: core.StatusPartial, Usable: true, Gaps: gaps})
+	}
+	return finish("", core.OperationOutcome{Status: core.StatusCompleted, Usable: true})
 }
 func matchesRoutingLabels(selector, values map[string]string) bool {
 	for k, v := range selector {

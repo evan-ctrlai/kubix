@@ -89,16 +89,38 @@ func (i *Investigator) Close() {
 	}
 }
 
+const (
+	MaxQuestionChars        = 32000
+	MaxQuestionHistoryChars = 4000
+)
+
+// SanitizeQuestion trims, redacts credentials/controls, and bounds a user
+// question to the 32,000-rune input limit shared by CLI, agent, and model calls.
+func SanitizeQuestion(raw string) string {
+	return redact.Text(strings.TrimSpace(raw), MaxQuestionChars)
+}
+
+// QuestionHistoryEntry bounds an already-sanitized question to the 4,000-rune
+// conversation history limit.
+func QuestionHistoryEntry(sanitized string) string {
+	return redact.Text(sanitized, MaxQuestionHistoryChars)
+}
+
 func (i *Investigator) Ask(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
+	question = SanitizeQuestion(question)
 	select {
 	case i.gate <- struct{}{}:
 		defer func() { <-i.gate }()
 	case <-ctx.Done():
-		return core.Answer{Text: "Investigation cancelled."}
+		out := *core.OutcomeFromContextErr(ctx.Err())
+		return core.Answer{Question: question, Text: "Investigation cancelled.", Outcome: out}
 	}
-	question = redact.Text(strings.TrimSpace(question), 32000)
 	if question == "" {
-		return core.Answer{Text: "Ask about a workload, failure, or resource to investigate."}
+		return core.Answer{
+			Question: "",
+			Text:     "Ask about a workload, failure, or resource to investigate.",
+			Outcome:  core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: "question is required"},
+		}
 	}
 	if onEvent == nil {
 		onEvent = func(string) {}
@@ -106,7 +128,8 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 	ctx, cancel := context.WithTimeout(ctx, i.settings.InvestigationTimeout)
 	defer cancel()
 	if ctx.Err() != nil {
-		return core.Answer{Text: "Investigation cancelled."}
+		out := *core.OutcomeFromContextErr(ctx.Err())
+		return core.Answer{Question: question, Text: "Investigation cancelled.", Outcome: out}
 	}
 	if serviceRoutingQuestion(question, selected) {
 		return i.investigateServiceRouting(ctx, question, *selected, onEvent)
@@ -118,7 +141,12 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		return i.demoAnswer(ctx, question, selected, onEvent)
 	}
 	if i.model == nil {
-		return core.Answer{Text: "Resource browsing works without a model. To ask questions, restart with `--model-url http://localhost:8000/v1 --model YOUR_MODEL`, or try `kubix --demo`."}
+		msg := "Resource browsing works without a model. To ask questions, restart with `--model-url http://localhost:8000/v1 --model YOUR_MODEL`, or try `kubix --demo`."
+		return core.Answer{
+			Question: question,
+			Text:     msg,
+			Outcome:  core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: "model endpoint not configured"},
+		}
 	}
 	resources := map[string]core.Resource{}
 	order := []string{}
@@ -133,10 +161,10 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 	messages := []Message{{Role: "system", Content: systemPrompt + "\nSession: " + string(session)}}
 	messages = append(messages, i.history...)
 	messages = append(messages, Message{Role: "user", Content: question})
-	finish := func(text string) core.Answer {
+	finish := func(text string, outcome core.OperationOutcome) core.Answer {
 		clean := redact.Text(text, 16000)
 		previous := citationPattern.ReplaceAllString(clean, "")
-		i.history = append(i.history, Message{Role: "user", Content: redact.Text(question, 4000)}, Message{Role: "assistant", Content: redact.Text(previous, 3000)})
+		i.history = append(i.history, Message{Role: "user", Content: QuestionHistoryEntry(question)}, Message{Role: "assistant", Content: redact.Text(previous, 3000)})
 		if len(i.history) > 6 {
 			i.history = i.history[len(i.history)-6:]
 		}
@@ -153,13 +181,15 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		if len(legend) > 0 {
 			clean += "\n\n" + strings.Join(legend, "\n")
 		}
-		return core.Answer{Text: clean, Resources: result, Evidence: evidence}
+		return core.Answer{Question: question, Text: clean, Resources: result, Evidence: evidence, Outcome: outcome}
 	}
 	timedOut := func() core.Answer {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return finish("Investigation cancelled. Collected resources remain available.")
+			return finish("Investigation cancelled. Collected resources remain available.",
+				core.OperationOutcome{Status: core.StatusCanceled, Usable: false, Message: "investigation cancelled"})
 		}
-		return finish("Investigation reached its time budget. Collected resources remain available; narrow the question to continue.")
+		return finish("Investigation reached its time budget. Collected resources remain available; narrow the question to continue.",
+			core.OperationOutcome{Status: core.StatusTimedOut, Usable: false, Message: "investigation time budget expired"})
 	}
 	calls := 0
 	seen := map[string]bool{}
@@ -223,7 +253,8 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		}
 		encodedMessages, err := json.Marshal(messages)
 		if err != nil || len(encodedMessages) > MaxContextChars {
-			return finish("Collected evidence reached the context budget. Inspect the discovered resources and ask a narrower question.")
+			return finish("Collected evidence reached the context budget. Inspect the discovered resources and ask a narrower question.",
+				core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "collected evidence reached the context budget"})
 		}
 		onEvent("Thinking with the model…")
 		var tools []ToolDefinition
@@ -242,18 +273,22 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 		if err != nil {
 			var safe *ModelError
 			if errors.As(err, &safe) {
-				return finish(safe.Error() + ". Collected resources remain available. Check model serving and tool-calling support.")
+				return finish(safe.Error()+". Collected resources remain available. Check model serving and tool-calling support.",
+					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: safe.Error()})
 			}
-			return finish("The model request failed. Collected resources remain available. Check the configured endpoint and tool-calling support.")
+			return finish("The model request failed. Collected resources remain available. Check the configured endpoint and tool-calling support.",
+				core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model request failed"})
 		}
 		if len(message.ToolCalls) == 0 {
 			if strings.TrimSpace(message.Content) == "" {
-				return finish("The model returned no answer. Try a narrower question or check its tool-calling configuration.")
+				return finish("The model returned no answer. Try a narrower question or check its tool-calling configuration.",
+					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model returned no answer"})
 			}
 			cited := citations(message.Content)
 			for id := range cited {
 				if !visible[id] {
-					return finish("The model cited resources it did not retrieve. Its answer was discarded; inspect the evidence and try again.")
+					return finish("The model cited resources it did not retrieve. Its answer was discarded; inspect the evidence and try again.",
+						core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model cited resources it did not retrieve"})
 				}
 			}
 			if len(evidence) == 0 {
@@ -263,7 +298,8 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 					}
 					continue
 				}
-				return finish("The model answered without inspecting Kubernetes evidence. Ask it to list or inspect a specific workload.")
+				return finish("The model answered without inspecting Kubernetes evidence. Ask it to list or inspect a specific workload.",
+					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model answered without inspecting Kubernetes evidence"})
 			}
 			allErrors, gaps := true, map[string]bool{}
 			for _, item := range evidence {
@@ -274,26 +310,38 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 					gaps[gap] = true
 				}
 			}
+			gapList := make([]string, 0, len(gaps))
+			for gap := range gaps {
+				gapList = append(gapList, gap)
+			}
+			sort.Strings(gapList)
 			if allErrors {
-				lines := []string{}
-				for gap := range gaps {
+				lines := make([]string, 0, len(gapList))
+				for _, gap := range gapList {
 					lines = append(lines, "- "+gap)
 				}
-				sort.Strings(lines)
-				return finish("No Kubernetes evidence was retrieved.\n\n" + strings.Join(lines, "\n"))
+				return finish("No Kubernetes evidence was retrieved.\n\n"+strings.Join(lines, "\n"),
+					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "no Kubernetes evidence was retrieved", Gaps: gapList})
 			}
 			if len(resources) > 0 && len(cited) == 0 {
-				return finish(uncitedEvidenceSummary(resources, order, refs, evidence))
+				partGaps := append([]string{"Model omitted citations; showing collected evidence summary"}, gapList...)
+				return finish(uncitedEvidenceSummary(resources, order, refs, evidence),
+					core.OperationOutcome{Status: core.StatusPartial, Usable: true, Gaps: partGaps})
 			}
-			return finish(message.Content)
+			if len(gapList) > 0 {
+				return finish(message.Content, core.OperationOutcome{Status: core.StatusPartial, Usable: true, Gaps: gapList})
+			}
+			return finish(message.Content, core.OperationOutcome{Status: core.StatusCompleted, Usable: true})
 		}
 		if len(message.ToolCalls) > i.settings.MaxToolCalls-calls {
-			return finish("The model exceeded the tool-call budget. Collected resources remain available.")
+			return finish("The model exceeded the tool-call budget. Collected resources remain available.",
+				core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model exceeded the tool-call budget"})
 		}
 		ids := map[string]bool{}
 		for _, call := range message.ToolCalls {
 			if call.ID == "" || len(call.ID) > 200 || ids[call.ID] || call.Type != "function" || call.Function.Name == "" || len(call.Function.Name) > 100 || len(call.Function.Arguments) > 8192 {
-				return finish("The model returned an unsupported response. Check its tool-calling configuration.")
+				return finish("The model returned an unsupported response. Check its tool-calling configuration.",
+					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model returned an unsupported response"})
 			}
 			ids[call.ID] = true
 		}
@@ -340,7 +388,8 @@ func (i *Investigator) Ask(ctx context.Context, question string, selected *core.
 			}
 		}
 	}
-	return finish("Investigation reached its reasoning budget. Inspect the collected resources or ask a narrower follow-up.")
+	return finish("Investigation reached its reasoning budget. Inspect the collected resources or ask a narrower follow-up.",
+		core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "investigation reached its reasoning budget"})
 }
 
 func citations(text string) map[string]bool {
@@ -441,5 +490,13 @@ func (i *Investigator) demoAnswer(ctx context.Context, question string, selected
 			text = fmt.Sprintf("**Scripted demo.** `%s` is %s. Its sampled logs show no failure. Select a resource to inspect details.", failing.Ref.Name, failing.Status)
 		}
 	}
-	return core.Answer{Text: text, Resources: resources, Evidence: evidence}
+	if ctx.Err() != nil {
+		out := *core.OutcomeFromContextErr(ctx.Err())
+		return core.Answer{Question: question, Text: "Investigation cancelled or reached its time budget.", Resources: resources, Evidence: evidence, Outcome: out}
+	}
+	outcome := core.OperationOutcome{Status: core.StatusCompleted, Usable: true}
+	if len(result.Errors) > 0 && len(result.Resources) == 0 {
+		outcome = core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: strings.Join(result.Errors, "; "), Gaps: result.Errors}
+	}
+	return core.Answer{Question: question, Text: text, Resources: resources, Evidence: evidence, Outcome: outcome}
 }

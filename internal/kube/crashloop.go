@@ -27,7 +27,7 @@ func (b *Backend) CollectCrashLoop(ctx context.Context, target core.ResourceRef,
 func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, container string, onEvent func(string), invKind string, maxReads int) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, invKind, target.Namespace, target, maxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	if target.Kind != "pods" {
 		c.gap("Target pod", "kubernetes/pods", target, "", "Pod investigations require a selected pod")
@@ -64,7 +64,8 @@ func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, conta
 	}
 	c.caseData.Target = actual
 	observation.Ref, observation.ResourceVersion = actual, pod.ResourceVersion
-	c.resource(observation, podResource(pod))
+	res, stats := podResourceWithStats(pod)
+	c.resourceWithStats(observation, res, stats)
 	c.owners(pod.ObjectMeta, actual, true)
 
 	selected, selectionNote := failingContainer(pod, container)
@@ -98,12 +99,16 @@ func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, conta
 			if len(logObservation.Errors) == 0 {
 				logObservation.State = "sampled"
 				logObservation.Notes = append(logObservation.Notes, "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent")
+				var logStats redact.Stats
+				logText := string(logs)
 				if len(logs) > logBytes {
-					logs = logs[:logBytes]
+					logText, _ = redact.TruncateUTF8Bytes(logs, logBytes, "")
+					logStats.Truncations++
 					logObservation.Notes = append(logObservation.Notes, "Server response exceeded the byte limit; extra content was discarded")
 				}
-				var logStats redact.Stats
-				logObservation.Payload, logStats = boundedLogPayloadWithStats(string(logs), &logObservation)
+				var payloadStats redact.Stats
+				logObservation.Payload, payloadStats = boundedLogPayloadWithStats(logText, &logObservation)
+				logStats.Add(payloadStats)
 				c.addRedactStats(logStats)
 				if selectionNote != "" {
 					logObservation.Notes = append(logObservation.Notes, selectionNote)
@@ -195,7 +200,8 @@ func (c *captureSession) collectPodAdaptiveContext(pod *corev1.Pod, actual core.
 				continue
 			}
 			pvcObs.ResourceVersion = pvcObj.ResourceVersion
-			c.resource(pvcObs, pvcResource(pvcObj))
+			pvcRes, pvcStats := pvcResourceWithStats(pvcObj)
+			c.resourceWithStats(pvcObs, pvcRes, pvcStats)
 		}
 	}
 
@@ -210,7 +216,9 @@ func (c *captureSession) collectPodAdaptiveContext(pod *corev1.Pod, actual core.
 		} else {
 			quotas := make([]core.Resource, 0, len(qList.Items))
 			for i := range qList.Items {
-				quotas = append(quotas, resourceQuotaResource(&qList.Items[i]))
+				qRes, qStats := resourceQuotaResourceWithStats(&qList.Items[i])
+				c.addRedactStats(qStats)
+				quotas = append(quotas, qRes)
 			}
 			qObs.State, qObs.ResourceVersion = "sampled", qList.ResourceVersion
 			qObs.Payload = c.json(map[string]any{"quotas": quotas, "count": len(quotas)}, &qObs)
@@ -231,7 +239,8 @@ func (c *captureSession) collectPodAdaptiveContext(pod *corev1.Pod, actual core.
 				c.add(nodeObs)
 			} else {
 				nodeObs.ResourceVersion = nodeObj.ResourceVersion
-				c.resource(nodeObs, nodeResource(nodeObj))
+				nodeRes, nodeStats := nodeResourceWithStats(nodeObj)
+				c.resourceWithStats(nodeObs, nodeRes, nodeStats)
 			}
 		}
 	}

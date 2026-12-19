@@ -53,20 +53,33 @@ type obsLineKey struct {
 }
 
 var (
-	focusedJSONSpecs  = buildFocusedJSONSpecs()
-	findingPtrs       = [5]string{"/findings/0", "/findings/1", "/findings/2", "/findings/3", "/findings/4"}
-	condTypePtrs      = [5]string{"/details/conditions/0/type", "/details/conditions/1/type", "/details/conditions/2/type", "/details/conditions/3/type", "/details/conditions/4/type"}
-	condStatusPtrs    = [5]string{"/details/conditions/0/status", "/details/conditions/1/status", "/details/conditions/2/status", "/details/conditions/3/status", "/details/conditions/4/status"}
-	condReasonPtrs    = [5]string{"/details/conditions/0/reason", "/details/conditions/1/reason", "/details/conditions/2/reason", "/details/conditions/3/reason", "/details/conditions/4/reason"}
-	condMsgPtrs       = [5]string{"/details/conditions/0/message", "/details/conditions/1/message", "/details/conditions/2/message", "/details/conditions/3/message", "/details/conditions/4/message"}
-	containerPrefixes = [8]string{
+	focusedGeneralJSONSpecs = buildFocusedGeneralJSONSpecs()
+	focusedPodJSONSpecs     = buildFocusedPodJSONSpecs()
+	focusedJSONSpecs        = focusedPodJSONSpecs
+	findingPtrs             = [5]string{"/findings/0", "/findings/1", "/findings/2", "/findings/3", "/findings/4"}
+	condTypePtrs            = [5]string{"/details/conditions/0/type", "/details/conditions/1/type", "/details/conditions/2/type", "/details/conditions/3/type", "/details/conditions/4/type"}
+	condStatusPtrs          = [5]string{"/details/conditions/0/status", "/details/conditions/1/status", "/details/conditions/2/status", "/details/conditions/3/status", "/details/conditions/4/status"}
+	condReasonPtrs          = [5]string{"/details/conditions/0/reason", "/details/conditions/1/reason", "/details/conditions/2/reason", "/details/conditions/3/reason", "/details/conditions/4/reason"}
+	condMsgPtrs             = [5]string{"/details/conditions/0/message", "/details/conditions/1/message", "/details/conditions/2/message", "/details/conditions/3/message", "/details/conditions/4/message"}
+	containerPrefixes       = [8]string{
 		"/details/containers/0/", "/details/containers/1/", "/details/containers/2/", "/details/containers/3/",
 		"/details/containers/4/", "/details/containers/5/", "/details/containers/6/", "/details/containers/7/",
 	}
+	childPodStatusPtrs  = [4]string{"/pods/0/status", "/pods/1/status", "/pods/2/status", "/pods/3/status"}
+	childPodSummaryPtrs = [4]string{"/pods/0/summary", "/pods/1/summary", "/pods/2/summary", "/pods/3/summary"}
 )
 
-func buildFocusedJSONSpecs() []core.PointerCitationSpec {
-	paths := make([]string, 0, 110)
+func buildPointerSpecs(paths []string) []core.PointerCitationSpec {
+	specs := make([]core.PointerCitationSpec, len(paths))
+	for i, path := range paths {
+		label := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
+		specs[i] = core.PointerCitationSpec{Pointer: path, LabelSuffix: " · " + label}
+	}
+	return specs
+}
+
+func buildFocusedGeneralJSONSpecs() []core.PointerCitationSpec {
+	paths := make([]string, 0, 56)
 	paths = append(paths,
 		"/status",
 		"/summary",
@@ -83,10 +96,16 @@ func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 		"/details/pvc_refs",
 		"/ready_endpoints",
 		"/total_endpoints",
+		"/raw_ready_unset",
+		"/conflicting_duplicate_endpoints",
 		"/matched_pods",
 		"/ready_pods",
 		"/unhealthy_count",
 		"/degraded_count",
+		"/fetched_count",
+		"/retained_count",
+		"/omitted_count",
+		"/count",
 	)
 	for n := range 5 {
 		paths = append(paths, fmt.Sprintf("/events/%d/summary", n))
@@ -95,9 +114,15 @@ func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 		paths = append(paths, fmt.Sprintf("/findings/%d", n))
 	}
 	for n := range 5 {
+		paths = append(paths, fmt.Sprintf("/details/conditions/%d/status", n))
 		paths = append(paths, fmt.Sprintf("/details/conditions/%d/reason", n))
 		paths = append(paths, fmt.Sprintf("/details/conditions/%d/message", n))
 	}
+	return buildPointerSpecs(paths)
+}
+
+func buildFocusedPodJSONSpecs() []core.PointerCitationSpec {
+	paths := make([]string, 0, 80)
 	for n := range 8 {
 		for _, field := range []string{
 			"restart_count",
@@ -113,12 +138,13 @@ func buildFocusedJSONSpecs() []core.PointerCitationSpec {
 			paths = append(paths, fmt.Sprintf("/details/containers/%d/%s", n, field))
 		}
 	}
-	specs := make([]core.PointerCitationSpec, len(paths))
-	for i, path := range paths {
-		label := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
-		specs[i] = core.PointerCitationSpec{Pointer: path, LabelSuffix: " · " + label}
+	for n := range 4 {
+		paths = append(paths, childPodStatusPtrs[n], childPodSummaryPtrs[n])
 	}
-	return specs
+	combined := make([]core.PointerCitationSpec, 0, len(focusedGeneralJSONSpecs)+len(paths))
+	combined = append(combined, focusedGeneralJSONSpecs...)
+	combined = append(combined, buildPointerSpecs(paths)...)
+	return combined
 }
 
 type parsedObservation struct {
@@ -181,10 +207,13 @@ func addFocusedCitationsParsed(inv *core.Investigation, parsed []parsedObservati
 				continue
 			}
 			root := parsed[idx].root
-			specs := focusedJSONSpecs
+			specs := focusedGeneralJSONSpecs
+			if o.Source == "kubernetes/pods" {
+				specs = focusedPodJSONSpecs
+			}
 			if len(existingPtrs) > 0 {
 				filteredSpecs = filteredSpecs[:0]
-				for _, s := range focusedJSONSpecs {
+				for _, s := range specs {
 					if !existingPtrs[obsPointerKey{o.ID, s.Pointer}] {
 						filteredSpecs = append(filteredSpecs, s)
 					}
@@ -238,8 +267,8 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 	}
 	parsed := parseJSONObservations(cloned)
 	addFocusedCitationsParsed(cloned, parsed)
-	healthy := isHealthyCaptureParsed(cloned, parsed)
-	summary := deterministicSummaryParsed(cloned, parsed, healthy)
+	assessment := assessCaptureParsed(cloned, parsed)
+	summary := deterministicSummaryParsed(cloned, parsed, assessment)
 	if demo && !strings.HasPrefix(summary, "**Synthetic demo evidence.**") {
 		summary = "**Synthetic demo evidence.**\n\n" + summary
 	}
@@ -255,7 +284,7 @@ func Build(inv *core.Investigation, kubixVersion string, demo bool) Bundle {
 		RedactionSummary:     cloned.Redactions,
 		SummaryMarkdown:      redact.Text(summary, 16000),
 		Investigation:        cloned,
-		topFindings:          topFindingsLineParsed(cloned, parsed, healthy),
+		topFindings:          topFindingsLineParsed(cloned, parsed, assessment),
 		hasTopFindings:       true,
 	}
 }
@@ -272,13 +301,20 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 		scope = "namespace/" + b.Target.Name
 	}
 	r := b.RedactionSummary
-	// One-line scannable handover header (target, context, UTC timestamp, redactions).
-	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`\n",
-		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.Total()))
+	// One-line scannable handover header (target, context, UTC timestamp, redactions separate from sanitization).
+	sanitization := ""
+	if r.ControlsStripped > 0 {
+		sanitization += fmt.Sprintf(" · `%d controls stripped`", r.ControlsStripped)
+	}
+	if r.Truncations > 0 {
+		sanitization += fmt.Sprintf(" · `%d truncated`", r.Truncations)
+	}
+	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`%s\n",
+		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.RedactedTotal(), sanitization))
 	top := b.topFindings
 	if !b.hasTopFindings {
 		parsed := parseJSONObservations(b.Investigation)
-		top = topFindingsLineParsed(b.Investigation, parsed, isHealthyCaptureParsed(b.Investigation, parsed))
+		top = topFindingsLineParsed(b.Investigation, parsed, assessCaptureParsed(b.Investigation, parsed))
 	}
 	if top != "" {
 		out.WriteString("**Top findings:** " + top + "\n")
@@ -310,16 +346,16 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 		}
 	}
 
-	out.WriteString(fmt.Sprintf("\n---\n*Redaction: %d secret(s) scrubbed, %d sensitive key(s) redacted, %d terminal control(s) stripped, %d truncation(s). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*\n",
-		r.SecretsRedacted, r.SensitiveKeysRedacted, r.ControlsStripped, r.Truncations))
+	out.WriteString(fmt.Sprintf("\n---\n*Redactions: %d (%d secret(s) scrubbed, %d sensitive key(s) redacted) · Sanitization: %d (%d terminal control(s) stripped, %d truncation(s)). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*\n",
+		r.RedactedTotal(), r.SecretsRedacted, r.SensitiveKeysRedacted, r.SanitizedTotal(), r.ControlsStripped, r.Truncations))
 	return out.String()
 }
 
-func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, healthy bool) string {
+func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, assessment CaptureAssessment) string {
 	if inv == nil {
 		return ""
 	}
-	if healthy {
+	if assessment.Healthy {
 		return "No active failure observed at capture time"
 	}
 	highlights := make([]string, 0, 3)
@@ -332,7 +368,25 @@ func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, 
 		}
 		root := parsed[idx].root
 		switch {
-		case o.Source == "kubernetes/pods" && o.Ref == inv.Target:
+		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
+			if cnt, ok := core.ResolveJSONPointer(root, "/unhealthy_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" unhealthy Pod(s)")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
+			if cnt, ok := core.ResolveJSONPointer(root, "/degraded_count"); ok {
+				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" degraded Deployment(s)")
+			}
+		case inv.Kind == "namespace" && o.Source == "kubernetes/services":
+			if tr, ok := core.ResolveJSONPointer(root, "/truncated"); ok && fmt.Sprint(tr) == "true" {
+				retained, rok := core.ResolveJSONPointer(root, "/retained_count")
+				fetched, fok := core.ResolveJSONPointer(root, "/fetched_count")
+				if rok && fok {
+					highlights = append(highlights, fmt.Sprintf("Services truncated (%s/%s retained)", InlineCapture(fmt.Sprint(retained)), InlineCapture(fmt.Sprint(fetched))))
+				} else {
+					highlights = append(highlights, "Services truncated")
+				}
+			}
+		case o.Source == "kubernetes/pods" && o.Ref.Kind == "pods" && o.Ref == inv.Target:
 			status, _ := core.ResolveJSONPointer(root, "/status")
 			summary, _ := core.ResolveJSONPointer(root, "/summary")
 			if status != nil {
@@ -360,18 +414,20 @@ func topFindingsLineParsed(inv *core.Investigation, parsed []parsedObservation, 
 			if u, ok := core.ResolveJSONPointer(root, "/details/unschedulable"); ok && fmt.Sprint(u) == "true" {
 				highlights = append(highlights, "cordoned")
 			}
-		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
-			if cnt, ok := core.ResolveJSONPointer(root, "/unhealthy_count"); ok {
-				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" unhealthy Pod(s)")
-			}
-		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
-			if cnt, ok := core.ResolveJSONPointer(root, "/degraded_count"); ok {
-				highlights = append(highlights, InlineCapture(fmt.Sprint(cnt))+" degraded Deployment(s)")
-			}
 		}
 		if len(highlights) >= 3 {
 			break
 		}
+	}
+	if assessment.ChildPodsUnhealthy > 0 && len(highlights) < 3 {
+		highlights = append(highlights, fmt.Sprintf("%d unhealthy/restarting child Pod(s)", assessment.ChildPodsUnhealthy))
+	} else if assessment.ChildPodRestartsFound && len(highlights) < 3 {
+		highlights = append(highlights, "sampled child Pod restarts observed")
+	}
+	if assessment.Identity == IdentityReplaced && len(highlights) < 3 {
+		highlights = append(highlights, "replaced during collection")
+	} else if assessment.Identity == IdentityUnavailable && len(highlights) < 3 {
+		highlights = append(highlights, "final identity verification unavailable")
 	}
 	return strings.Join(highlights, " · ")
 }
@@ -388,19 +444,25 @@ func DeterministicSummary(inv *core.Investigation) string {
 		return "No captured evidence."
 	}
 	parsed := parseJSONObservations(inv)
-	return deterministicSummaryParsed(inv, parsed, isHealthyCaptureParsed(inv, parsed))
+	return deterministicSummaryParsed(inv, parsed, assessCaptureParsed(inv, parsed))
 }
 
-func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservation, healthy bool) string {
+func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservation, assessment CaptureAssessment) string {
 	if inv == nil {
 		return "No captured evidence."
 	}
+	healthy := assessment.Healthy
 	citationIDByPointer := make(map[obsPointerKey]string, len(inv.Citations))
+	obsCitationID := make(map[string]string, len(inv.Observations))
 	for _, c := range inv.Citations {
 		if c.JSONPointer != "" {
 			key := obsPointerKey{c.ObservationID, c.JSONPointer}
 			if _, exists := citationIDByPointer[key]; !exists {
 				citationIDByPointer[key] = c.ID
+			}
+		} else if c.LineStart == 0 {
+			if _, exists := obsCitationID[c.ObservationID]; !exists {
+				obsCitationID[c.ObservationID] = c.ID
 			}
 		}
 	}
@@ -434,6 +496,31 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 		root := parsed[idx].root
 
 		switch {
+		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
+			if cnt, cc := find(o.ID, root, "/unhealthy_count"); cc != "" {
+				facts = append(facts, "Namespace Pods sample found **"+cnt+"** unhealthy/restarting Pod(s)."+cc)
+			}
+
+		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
+			if cnt, cc := find(o.ID, root, "/degraded_count"); cc != "" {
+				facts = append(facts, "Namespace Deployments sample found **"+cnt+"** degraded/progressing Deployment(s)."+cc)
+			}
+
+		case inv.Kind == "namespace" && o.Source == "kubernetes/services":
+			retained, rc := find(o.ID, root, "/retained_count")
+			fetched, fc := find(o.ID, root, "/fetched_count")
+			omitted, oc := find(o.ID, root, "/omitted_count")
+			truncatedVal, _ := core.ResolveJSONPointer(root, "/truncated")
+			if rc != "" && fc != "" {
+				line := fmt.Sprintf("Namespace Services sample retained **%s**%s of **%s**%s fetched Service(s)", retained, rc, fetched, fc)
+				if oc != "" && omitted != "0" {
+					line += fmt.Sprintf(" (%s omitted by cap%s; truncated)", omitted, oc)
+				} else if fmt.Sprint(truncatedVal) == "true" {
+					line += " (truncated; additional pages exist)"
+				}
+				facts = append(facts, line+".")
+			}
+
 		case o.Source == "kubernetes/events":
 			if summary, cited := find(o.ID, root, "/events/0/summary"); cited != "" {
 				events = append(events, "A related event reports: "+summary+"."+cited)
@@ -444,21 +531,80 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 			if cited != "" {
 				facts = append(facts, "At capture, pod `"+InlineCapture(o.Ref.Name)+"` was **"+status+"**."+cited)
 			}
-			// Surface unschedulable or pod-level failure condition if present.
+			obsCit := ""
+			for _, c := range inv.Citations {
+				if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+					obsCit = " [" + c.ID + "]"
+					break
+				}
+			}
+			condField := func(cm map[string]any, n int, ptrs [5]string, field string) (string, string) {
+				if n < len(ptrs) {
+					if v, c := find(o.ID, root, ptrs[n]); c != "" {
+						return v, c
+					}
+				}
+				raw, ok := cm[field]
+				if !ok || raw == nil {
+					return "", ""
+				}
+				s := InlineCapture(fmt.Sprint(raw))
+				if s == "" {
+					return "", ""
+				}
+				return s, obsCit
+			}
+			// Surface unschedulable or pod-level readiness conditions across all projected conditions.
+			readyCondSeen := false
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cm, _ := conds[n].(map[string]any)
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
 					if cm == nil {
 						continue
 					}
 					if cm["type"] == "PodScheduled" && cm["status"] == "False" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
-						msg, mc := find(o.ID, root, condMsgPtrs[n])
+						reason, rc := condField(cm, n, condReasonPtrs, "reason")
+						msg, mc := condField(cm, n, condMsgPtrs, "message")
+						if mc == rc {
+							mc = ""
+						}
 						if rc != "" || mc != "" {
 							facts = append(facts, "Scheduling blocked ("+reason+"): "+msg+rc+mc)
 						}
 					}
+					if cm["type"] == "Ready" {
+						readyCondSeen = true
+						cStatus, sc := condField(cm, n, condStatusPtrs, "status")
+						switch fmt.Sprint(cm["status"]) {
+						case "True":
+							if status == "Running" && sc != "" {
+								facts = append(facts, "Pod condition `Ready=True`."+sc)
+							}
+						case "False", "Unknown":
+							if status == "Running" {
+								reason, rc := condField(cm, n, condReasonPtrs, "reason")
+								msg, mc := condField(cm, n, condMsgPtrs, "message")
+								if rc == sc {
+									rc = ""
+								}
+								if mc == sc || mc == rc {
+									mc = ""
+								}
+								line := "Pod condition `Ready=" + cStatus + "`" + sc
+								if reason != "" {
+									line += " (" + reason + ")" + rc
+								}
+								if msg != "" {
+									line += ": " + msg + mc
+								}
+								facts = append(facts, line+".")
+							}
+						}
+					}
 				}
+			}
+			if status == "Running" && !readyCondSeen {
+				facts = append(facts, "Pod condition `Ready` was not reported in the captured snapshot; Pod readiness is unknown.")
 			}
 			if containers := jsonSliceField(root, "details", "containers"); len(containers) > 0 {
 				for n := 0; n < min(len(containers), 8); n++ {
@@ -514,6 +660,45 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 				}
 			}
 
+		case o.Source == "kubernetes/pods" && inv.Target.Kind != "pods" && inv.Target.Kind != "nodes" && inv.Target.Kind != "namespace":
+			if podsList := jsonSliceField(root, "pods"); len(podsList) > 0 {
+				unhealthyCount, uc := find(o.ID, root, "/unhealthy_count")
+				showChild := (uc != "" && unhealthyCount != "0") || assessment.ChildPodRestartsFound || assessment.ChildPodsUnhealthy > 0
+				if showChild {
+					for n := 0; n < min(len(podsList), 2); n++ {
+						pm, _ := podsList[n].(map[string]any)
+						if pm == nil {
+							continue
+						}
+						if !sampledPodHasSignal(pm) {
+							continue
+						}
+						podName := ""
+						if refMap, ok := pm["ref"].(map[string]any); ok {
+							podName, _ = refMap["name"].(string)
+						}
+						pStatus, psc := find(o.ID, root, childPodStatusPtrs[n])
+						pSummary, psumc := find(o.ID, root, childPodSummaryPtrs[n])
+						if psc != "" || psumc != "" {
+							line := "Sampled child Pod `" + InlineCapture(podName) + "` was **" + pStatus + "**"
+							if pSummary != "" {
+								line += " (" + pSummary + ")"
+							}
+							line += "." + psc + psumc
+							if n == 0 && uc != "" && unhealthyCount != "0" {
+								line += " (" + unhealthyCount + " unhealthy/restarting sampled child Pod(s)" + uc + ")"
+							}
+							facts = append(facts, line)
+						}
+					}
+				}
+			}
+
+		case o.Source == "kubernetes/pods" && inv.Target.Kind == "nodes":
+			if cnt, cc := find(o.ID, root, "/count"); cc != "" && cnt != "0" {
+				facts = append(facts, "Bounded Node Pod sample found **"+cnt+"** non-Running Pod(s)."+cc)
+			}
+
 		case o.Source == "kubernetes/persistentvolumeclaims":
 			phase, pc := find(o.ID, root, "/details/phase")
 			if pc != "" {
@@ -536,14 +721,38 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					singularKind(o.Ref.Kind), InlineCapture(o.Ref.Name), status, summary, sc, sumc))
 			}
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cStatus, _ := core.ResolveJSONPointer(root, condStatusPtrs[n])
-					cType, _ := core.ResolveJSONPointer(root, condTypePtrs[n])
-					if fmt.Sprint(cStatus) == "False" || fmt.Sprint(cType) == "Failed" || fmt.Sprint(cType) == "ReplicaFailure" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
-						msg, mc := find(o.ID, root, condMsgPtrs[n])
+				obsCit := ""
+				for _, c := range inv.Citations {
+					if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+						obsCit = " [" + c.ID + "]"
+						break
+					}
+				}
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
+					if cm == nil {
+						continue
+					}
+					cStatus := fmt.Sprint(cm["status"])
+					cType := fmt.Sprint(cm["type"])
+					if cStatus == "False" || cType == "Failed" || cType == "ReplicaFailure" {
+						var reason, rc, msg, mc string
+						if n < len(condReasonPtrs) {
+							reason, rc = find(o.ID, root, condReasonPtrs[n])
+							msg, mc = find(o.ID, root, condMsgPtrs[n])
+						} else {
+							if rawR, ok := cm["reason"]; ok && rawR != nil {
+								reason = InlineCapture(fmt.Sprint(rawR))
+								if reason != "" {
+									rc = obsCit
+								}
+							}
+							if rawM, ok := cm["message"]; ok && rawM != nil {
+								msg = InlineCapture(fmt.Sprint(rawM))
+							}
+						}
 						if rc != "" && reason != "" {
-							facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(fmt.Sprint(cType)), reason, msg, rc, mc))
+							facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(cType), reason, msg, rc, mc))
 						}
 					}
 				}
@@ -565,15 +774,53 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					}
 				}
 			}
+			esCovVal, _ := core.ResolveJSONPointer(root, "/endpointslices_coverage")
+			podsCovVal, _ := core.ResolveJSONPointer(root, "/pods_coverage")
+			esCov, podsCov := fmt.Sprint(esCovVal), fmt.Sprint(podsCovVal)
+			esScope, podsScope := "", ""
+			if esCov == "sampled" {
+				esScope = " (bounded sample)"
+			}
+			if podsCov == "sampled" {
+				podsScope = " (bounded sample)"
+			}
 			readyEP, rec := find(o.ID, root, "/ready_endpoints")
 			totalEP, tec := find(o.ID, root, "/total_endpoints")
+			unsetEP, uec := find(o.ID, root, "/raw_ready_unset")
 			matched, mc := find(o.ID, root, "/matched_pods")
+			readyPods, rpc := find(o.ID, root, "/ready_pods")
 			if rec != "" && tec != "" {
-				line := fmt.Sprintf("EndpointSlices report %s/%s ready endpoints%s%s", readyEP, totalEP, rec, tec)
+				line := fmt.Sprintf("EndpointSlices%s report %s/%s effectively ready distinct endpoint(s)%s%s", esScope, readyEP, totalEP, rec, tec)
+				if uec != "" && unsetEP != "0" {
+					line += fmt.Sprintf(" (including %s with unset raw ready condition%s)", unsetEP, uec)
+				}
 				if mc != "" {
-					line += fmt.Sprintf(" across %s selector-matched Pod(s)%s", matched, mc)
+					line += fmt.Sprintf(" across %s selector-matched Pod(s)%s%s", matched, podsScope, mc)
+					if rpc != "" {
+						line += fmt.Sprintf(" (%s Ready%s)", readyPods, rpc)
+					}
 				}
 				facts = append(facts, line+".")
+			} else if mc != "" {
+				line := fmt.Sprintf("Selector-matched Pods%s: %s matched%s", podsScope, matched, mc)
+				if rpc != "" {
+					line += fmt.Sprintf(", %s Ready%s", readyPods, rpc)
+				}
+				facts = append(facts, line+".")
+			}
+			if esCov == "unavailable" {
+				facts = append(facts, "EndpointSlices were unavailable; endpoint readiness and counts are unknown.")
+			} else if esCov == "inapplicable" {
+				if extVal, ok := core.ResolveJSONPointer(root, "/external_name"); ok && strings.TrimSpace(fmt.Sprint(extVal)) != "" {
+					facts = append(facts, "ExternalName Service targets `"+InlineCapture(fmt.Sprint(extVal))+"`; EndpointSlices do not apply (live DNS resolution is not tested).")
+				} else {
+					facts = append(facts, "EndpointSlices do not apply to this ExternalName Service.")
+				}
+			}
+			if podsCov == "unavailable" {
+				facts = append(facts, "Selector-matched Pods were unavailable; Pod readiness and port declarations are unknown.")
+			} else if podsCov == "inapplicable" {
+				facts = append(facts, "Service has no Pod selector; selector-based Pod matching does not apply.")
 			}
 
 		case o.Source == "kubernetes/nodes":
@@ -586,15 +833,31 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 				facts = append(facts, "Node `"+InlineCapture(o.Ref.Name)+"` is cordoned (`unschedulable=true`)."+uc)
 			}
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cm, _ := conds[n].(map[string]any)
+				obsCit := ""
+				for _, c := range inv.Citations {
+					if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+						obsCit = " [" + c.ID + "]"
+						break
+					}
+				}
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
 					if cm == nil {
 						continue
 					}
 					ct, _ := cm["type"].(string)
 					cs, _ := cm["status"].(string)
 					if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && cs == "True" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
+						var reason, rc string
+						if n < len(condReasonPtrs) {
+							reason, rc = find(o.ID, root, condReasonPtrs[n])
+						}
+						if rc == "" {
+							if rawR, ok := cm["reason"]; ok && rawR != nil {
+								reason = InlineCapture(fmt.Sprint(rawR))
+							}
+							rc = obsCit
+						}
 						facts = append(facts, fmt.Sprintf("Node condition `%s=True` (%s).%s", ct, reason, rc))
 					}
 				}
@@ -604,16 +867,6 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 			summary, cited := find(o.ID, root, "/summary")
 			if cited != "" {
 				owners = append(owners, "Captured owning "+singularKind(o.Ref.Kind)+" `"+InlineCapture(o.Ref.Name)+"`: "+summary+"."+cited)
-			}
-
-		case inv.Kind == "namespace" && o.Source == "kubernetes/pods":
-			if cnt, cc := find(o.ID, root, "/unhealthy_count"); cc != "" {
-				facts = append(facts, "Namespace Pods sample found **"+cnt+"** unhealthy/restarting Pod(s)."+cc)
-			}
-
-		case inv.Kind == "namespace" && o.Source == "kubernetes/deployments":
-			if cnt, cc := find(o.ID, root, "/degraded_count"); cc != "" {
-				facts = append(facts, "Namespace Deployments sample found **"+cnt+"** degraded/progressing Deployment(s)."+cc)
 			}
 		}
 	}
@@ -664,18 +917,15 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 		out.WriteString("- " + fact + "\n")
 	}
 	if healthy {
-		out.WriteString("- No active failure, restarts, or warning events were observed in this capture.\n")
-	}
-	out.WriteString(GapsSection(inv))
-	previousLogsUnavailable := false
-	for _, observation := range inv.Observations {
-		if LogStream(observation) == "previous" &&
-			(observation.State == "unavailable" || observation.State == "changed") {
-			previousLogsUnavailable = true
-			break
+		if line := positiveHealthSentence(inv, assessment, citationIDByPointer, obsCitationID); line != "" {
+			out.WriteString("- " + line + "\n")
 		}
 	}
-	if previousLogsUnavailable {
+	if identityNote := identityLimitationSentence(inv, assessment, obsCitationID); identityNote != "" {
+		out.WriteString("- " + identityNote + "\n")
+	}
+	out.WriteString(GapsSection(inv))
+	if assessment.PreviousLogsUnavailable {
 		out.WriteString("\nAn unavailable previous-log sample leaves earlier container output unknown; missing logs do not prove no failure occurred.\n")
 	}
 	if healthy {
@@ -749,13 +999,199 @@ func singularKind(kind string) string {
 	}
 }
 
+// IdentityState summarizes the final identity verification read of an investigation.
+type IdentityState string
+
+const (
+	IdentityUnknown     IdentityState = ""
+	IdentityVerified    IdentityState = "verified"
+	IdentityRVChanged   IdentityState = "rv_changed"
+	IdentityReplaced    IdentityState = "replaced"
+	IdentityUnavailable IdentityState = "unavailable"
+)
+
+// CaptureAssessment summarizes observed health, child signals, coverage, and
+// final identity verification across an Investigation.
+type CaptureAssessment struct {
+	Healthy                  bool
+	TargetStatus             string
+	TargetStatusObsID        string
+	TargetReadyCondPtr       string
+	TargetReadyCondStatus    string
+	PodContainersAllReady    bool
+	PodContainersZeroRestart bool
+	EventsSampled            bool
+	WarningEventsFound       bool
+	CurrentLogsSampled       bool
+	PreviousLogsSampled      bool
+	AnyLogsSampled           bool
+	PreviousLogsUnavailable  bool
+	LogErrorsFound           bool
+	DiscardedLogs            bool
+	ChildPodsSampled         bool
+	ChildPodsUnhealthy       int
+	ChildPodRestartsFound    bool
+	NodeNonRunningPods       int
+	Identity                 IdentityState
+	IdentityObsID            string
+	IdentityChangedWithError bool
+	ExpectedUID              string
+	ObservedUID              string
+	InitialRV                string
+	FinalRV                  string
+}
+
+// AssessCapture evaluates observed health, coverage, and identity verification
+// across all observations in inv.
+func AssessCapture(inv *core.Investigation) CaptureAssessment {
+	if inv == nil {
+		return CaptureAssessment{}
+	}
+	return assessCaptureParsed(inv, parseJSONObservations(inv))
+}
+
+// HealthyGuardReason returns kind-specific, observation-scoped wording (with
+// citations) when assessment.Healthy is true, or empty string otherwise.
+func HealthyGuardReason(inv *core.Investigation, assessment CaptureAssessment) string {
+	if inv == nil || !assessment.Healthy {
+		return ""
+	}
+	citationIDByPointer := make(map[obsPointerKey]string, len(inv.Citations))
+	obsCitationID := make(map[string]string, len(inv.Observations))
+	for _, c := range inv.Citations {
+		if c.JSONPointer != "" {
+			key := obsPointerKey{c.ObservationID, c.JSONPointer}
+			if _, exists := citationIDByPointer[key]; !exists {
+				citationIDByPointer[key] = c.ID
+			}
+		} else if c.LineStart == 0 {
+			if _, exists := obsCitationID[c.ObservationID]; !exists {
+				obsCitationID[c.ObservationID] = c.ID
+			}
+		}
+	}
+	sentence := positiveHealthSentence(inv, assessment, citationIDByPointer, obsCitationID)
+	if sentence == "" {
+		return ""
+	}
+	return sentence + " Showing captured observations without speculative explanations."
+}
+
+func positiveHealthSentence(inv *core.Investigation, a CaptureAssessment, citationIDByPointer map[obsPointerKey]string, obsCitationID map[string]string) string {
+	if inv == nil || !a.Healthy {
+		return ""
+	}
+	citePtr := func(obsID, ptr string) string {
+		if obsID == "" || ptr == "" {
+			return ""
+		}
+		if id, ok := citationIDByPointer[obsPointerKey{obsID, ptr}]; ok {
+			return " [" + id + "]"
+		}
+		return ""
+	}
+	citeObs := func(obsID string) string {
+		if obsID == "" {
+			return ""
+		}
+		if id, ok := obsCitationID[obsID]; ok {
+			return " [" + id + "]"
+		}
+		return ""
+	}
+	statusCit := citePtr(a.TargetStatusObsID, "/status")
+	if statusCit == "" {
+		statusCit = citeObs(a.TargetStatusObsID)
+	}
+	readyCit := citePtr(a.TargetStatusObsID, a.TargetReadyCondPtr)
+
+	switch inv.Target.Kind {
+	case "pods":
+		parts := []string{"captured Pod snapshot (Running, Ready=True, zero container restarts)"}
+		if a.EventsSampled {
+			parts = append(parts, "0 Warning events in sampled events")
+		}
+		if a.CurrentLogsSampled || a.PreviousLogsSampled || a.AnyLogsSampled {
+			parts = append(parts, "no failure markers in sampled logs")
+		}
+		return "No active failure was observed in the " + strings.Join(parts, ", ") + "." + statusCit + readyCit
+	case "nodes":
+		parts := []string{"Node `" + InlineCapture(inv.Target.Name) + "` was **Ready** with no scheduling disablement or node pressure conditions in the captured Node snapshot"}
+		if a.EventsSampled {
+			parts = append(parts, "0 Warning events in sampled Node events")
+		}
+		if a.ChildPodsSampled {
+			parts = append(parts, "0 non-Running Pods in the bounded Node sample")
+		}
+		return "No active failure was observed: " + strings.Join(parts, ", ") + "." + statusCit + readyCit
+	case "jobs":
+		parts := []string{"Job `" + InlineCapture(inv.Target.Name) + "` was observed **Complete** with 0 failed attempts at capture time"}
+		if a.ChildPodsSampled {
+			parts = append(parts, "0 unhealthy sampled child Pods")
+		}
+		if a.EventsSampled {
+			parts = append(parts, "0 Warning events in sampled Job events")
+		}
+		return strings.Join(parts, ", ") + "." + statusCit
+	case "deployments", "statefulsets", "daemonsets":
+		parts := []string{singularKind(inv.Target.Kind) + " `" + InlineCapture(inv.Target.Name) + "` was **" + InlineCapture(a.TargetStatus) + "** at capture time"}
+		if a.ChildPodsSampled {
+			parts = append(parts, "0 unhealthy or restarting sampled child Pods")
+		}
+		if a.EventsSampled {
+			parts = append(parts, "0 Warning events in sampled events")
+		}
+		return "No active failure was observed: " + strings.Join(parts, ", ") + "." + statusCit
+	case "services":
+		line := "No active routing issue was observed in the captured Service routing analysis"
+		if a.EventsSampled {
+			line += " or sampled events"
+		}
+		return line + "; published EndpointSlice readiness reflects API state only and does not establish end-to-end network connectivity." + citeObs(a.TargetStatusObsID)
+	default:
+		return "No active failure was observed at capture time." + statusCit
+	}
+}
+
+func identityLimitationSentence(inv *core.Investigation, a CaptureAssessment, obsCitationID map[string]string) string {
+	if inv == nil {
+		return ""
+	}
+	cit := ""
+	if a.IdentityObsID != "" {
+		if id, ok := obsCitationID[a.IdentityObsID]; ok {
+			cit = " [" + id + "]"
+		}
+	}
+	kind := singularKind(inv.Target.Kind)
+	name := InlineCapture(inv.Target.Name)
+	switch a.Identity {
+	case IdentityReplaced:
+		return fmt.Sprintf("Identity limitation: %s `%s` was replaced during collection (initial UID `%s`, final UID `%s`); captured observations and citations apply only to the initial object (`%s`), not its replacement.%s",
+			kind, name, InlineCapture(a.ExpectedUID), InlineCapture(a.ObservedUID), InlineCapture(a.ExpectedUID), cit)
+	case IdentityUnavailable:
+		return fmt.Sprintf("Identity verification unavailable: final GET for %s `%s` failed, so whether the object remained unchanged after the initial capture could not be verified.%s",
+			kind, name, cit)
+	case IdentityRVChanged:
+		if a.InitialRV != "" && a.FinalRV != "" && a.InitialRV != a.FinalRV {
+			return fmt.Sprintf("Resource version changed during collection while UID `%s` remained unchanged (RV `%s` -> `%s`); initial observations remain preserved as captured.%s",
+				InlineCapture(a.ExpectedUID), InlineCapture(a.InitialRV), InlineCapture(a.FinalRV), cit)
+		}
+		return fmt.Sprintf("Object state changed during collection while UID `%s` remained unchanged; initial observations remain preserved as captured.%s",
+			InlineCapture(a.ExpectedUID), cit)
+	default:
+		return ""
+	}
+}
+
 // IsHealthyCapture returns true when the captured target shows healthy status
-// with zero active failures, restarts, warning events, or error log lines.
+// with zero active failures, restarts, warning events, error log lines,
+// unhealthy sampled children, or replacement/unverified identity gaps.
 func IsHealthyCapture(inv *core.Investigation) bool {
 	if inv == nil {
 		return false
 	}
-	return isHealthyCaptureParsed(inv, parseJSONObservations(inv))
+	return assessCaptureParsed(inv, parseJSONObservations(inv)).Healthy
 }
 
 func jsonRefEquals(rootMap map[string]any, target core.ResourceRef) bool {
@@ -770,34 +1206,200 @@ func jsonRefEquals(rootMap map[string]any, target core.ResourceRef) bool {
 	return kind == target.Kind && ns == target.Namespace && name == target.Name && uid == target.UID
 }
 
-func isHealthyCaptureParsed(inv *core.Investigation, parsed []parsedObservation) bool {
-	if inv == nil {
+func hasNonZeroTerminatedExit(stateAny any) bool {
+	st, _ := stateAny.(map[string]any)
+	if st == nil {
 		return false
 	}
-	if inv.Kind == "namespace" {
+	term, _ := st["terminated"].(map[string]any)
+	if term == nil {
 		return false
+	}
+	code, ok := term["exit_code"].(float64)
+	return ok && code != 0
+}
+
+func sampledPodHasSignal(podMap map[string]any) bool {
+	status, _ := podMap["status"].(string)
+	if status != "" && status != "Running" && status != "Succeeded" {
+		return true
+	}
+	details, _ := podMap["details"].(map[string]any)
+	if details == nil {
+		return false
+	}
+	if status == "Succeeded" {
+		if cs, ok := details["containers"].([]any); ok {
+			for _, raw := range cs {
+				cm, _ := raw.(map[string]any)
+				if cm == nil {
+					continue
+				}
+				if rc, ok := cm["restart_count"].(float64); ok && rc > 0 {
+					return true
+				}
+				if hasNonZeroTerminatedExit(cm["state"]) || hasNonZeroTerminatedExit(cm["last_state"]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if cs, ok := details["containers"].([]any); ok {
+		for _, raw := range cs {
+			cm, _ := raw.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			if rc, ok := cm["restart_count"].(float64); ok && rc > 0 {
+				return true
+			}
+			kind, _ := cm["kind"].(string)
+			if kind != "init" {
+				if ready, ok := cm["ready"].(bool); !ok || !ready {
+					return true
+				}
+			}
+		}
+	}
+	if conds, ok := details["conditions"].([]any); ok && len(conds) > 0 {
+		condStatus := map[string]string{}
+		for _, raw := range conds {
+			cm, _ := raw.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			ct, _ := cm["type"].(string)
+			csVal, _ := cm["status"].(string)
+			if ct != "" {
+				condStatus[ct] = csVal
+			}
+		}
+		if condStatus["Ready"] != "True" {
+			return true
+		}
+		if gates, ok := details["readiness_gates"].([]any); ok {
+			for _, rawGate := range gates {
+				if gType, ok := rawGate.(string); ok && gType != "" {
+					if condStatus[gType] != "True" {
+						return true
+					}
+				}
+			}
+		}
+	} else if gates, ok := details["readiness_gates"].([]any); ok && len(gates) > 0 {
+		return true
+	}
+	return false
+}
+
+func isIdentityCheckObservation(o core.Observation) bool {
+	return strings.HasSuffix(strings.ToLower(o.Title), "identity verification")
+}
+
+func assessCaptureParsed(inv *core.Investigation, parsed []parsedObservation) CaptureAssessment {
+	var a CaptureAssessment
+	if inv == nil || inv.Kind == "namespace" {
+		return a
 	}
 	targetHealthy := false
+	targetUnhealthy := false
+	childUnhealthy := false
+
 	for idx, o := range inv.Observations {
-		if o.Format == "log" && (o.State == "captured" || o.State == "sampled") && diagnosticLogLine.MatchString(o.Payload) {
-			return false
+		// Check identity verification observations regardless of state.
+		if isIdentityCheckObservation(o) || (o.State == "changed" && o.Format == "json" && o.Ref == inv.Target) {
+			switch o.State {
+			case "unavailable":
+				a.Identity = IdentityUnavailable
+				a.IdentityObsID = o.ID
+			case "changed":
+				var idPayload map[string]any
+				_ = json.Unmarshal([]byte(o.Payload), &idPayload)
+				expUID, _ := idPayload["expected_uid"].(string)
+				obsUID, _ := idPayload["observed_uid"].(string)
+				initRV, _ := idPayload["initial_resource_version"].(string)
+				finalRV, _ := idPayload["final_resource_version"].(string)
+				replacedFlag, _ := idPayload["replaced"].(bool)
+				containerChanged, _ := idPayload["container_changed"].(bool)
+				if replacedFlag || (expUID != "" && obsUID != "" && expUID != obsUID) ||
+					strings.Contains(strings.ToLower(strings.Join(o.Errors, " ")), "replaced") {
+					a.Identity = IdentityReplaced
+					a.IdentityObsID = o.ID
+					a.ExpectedUID = expUID
+					a.ObservedUID = obsUID
+				} else {
+					a.Identity = IdentityRVChanged
+					a.IdentityObsID = o.ID
+					a.ExpectedUID = expUID
+					a.ObservedUID = obsUID
+					a.InitialRV = initRV
+					a.FinalRV = finalRV
+					if len(o.Errors) > 0 || containerChanged {
+						a.IdentityChangedWithError = true
+					}
+				}
+			case "captured":
+				if idx < len(parsed) && parsed[idx].ok {
+					if idPayload, ok := parsed[idx].root.(map[string]any); ok {
+						expUID, _ := idPayload["expected_uid"].(string)
+						obsUID, _ := idPayload["observed_uid"].(string)
+						if expUID != "" && obsUID == expUID {
+							a.Identity = IdentityVerified
+							a.IdentityObsID = o.ID
+							a.ExpectedUID = expUID
+							a.ObservedUID = obsUID
+						}
+					}
+				}
+			}
 		}
+
+		// Log observations.
+		if o.Source == "kubernetes/pods/log" || o.Format == "log" {
+			stream := LogStream(o)
+			if o.State == "captured" || o.State == "sampled" {
+				a.AnyLogsSampled = true
+				switch stream {
+				case "current":
+					a.CurrentLogsSampled = true
+				case "previous":
+					a.PreviousLogsSampled = true
+				}
+				if diagnosticLogLine.MatchString(o.Payload) {
+					a.LogErrorsFound = true
+				}
+			} else if o.State == "unavailable" || o.State == "changed" {
+				if stream == "previous" {
+					a.PreviousLogsUnavailable = true
+				}
+				if o.State == "changed" && len(o.Errors) > 0 {
+					a.DiscardedLogs = true
+				}
+			}
+			continue
+		}
+
+		// Events observations.
 		if o.Source == "kubernetes/events" && o.Format == "json" && (o.State == "captured" || o.State == "sampled") {
 			if idx < len(parsed) && parsed[idx].ok {
 				if rootMap, ok := parsed[idx].root.(map[string]any); ok {
+					a.EventsSampled = true
 					if evs, ok := rootMap["events"].([]any); ok {
 						for _, raw := range evs {
 							if em, ok := raw.(map[string]any); ok {
 								if status, _ := em["status"].(string); strings.EqualFold(status, "Warning") {
-									return false
+									a.WarningEventsFound = true
 								}
 							}
 						}
 					}
 				}
 			}
+			continue
 		}
-		if o.Format != "json" || o.State != "captured" {
+
+		if o.Format != "json" || (o.State != "captured" && o.State != "sampled") {
 			continue
 		}
 		if idx >= len(parsed) || !parsed[idx].ok {
@@ -807,74 +1409,214 @@ func isHealthyCaptureParsed(inv *core.Investigation, parsed []parsedObservation)
 		if !ok {
 			continue
 		}
+
 		switch {
-		case o.Source == "kubernetes/pods" && inv.Target.Kind == "pods":
+		case o.Source == "kubernetes/pods" && inv.Target.Kind == "pods" && o.State == "captured":
 			if !jsonRefEquals(rootMap, inv.Target) {
 				continue
 			}
-			if status, _ := rootMap["status"].(string); status != "Running" {
-				return false
-			}
+			status, _ := rootMap["status"].(string)
+			a.TargetStatus = status
+			a.TargetStatusObsID = o.ID
 			details, _ := rootMap["details"].(map[string]any)
-			cs, ok := details["containers"].([]any)
-			if !ok || len(cs) == 0 {
-				return false
-			}
+			cs, hasContainers := details["containers"].([]any)
+			allReady, allZero := hasContainers && len(cs) > 0, hasContainers && len(cs) > 0
 			for _, raw := range cs {
 				c, ok := raw.(map[string]any)
 				if !ok {
-					return false
+					allReady, allZero = false, false
+					break
 				}
-				ready, rok := c["ready"].(bool)
 				count, cok := c["restart_count"].(float64)
-				if !rok || !ready || !cok || count != 0 {
-					return false
+				if !cok {
+					allReady, allZero = false, false
+					continue
 				}
-			}
-			targetHealthy = true
-
-		case (o.Source == "kubernetes/deployments" || o.Source == "kubernetes/statefulsets" || o.Source == "kubernetes/daemonsets" || o.Source == "kubernetes/jobs") && o.Ref == inv.Target:
-			if !jsonRefEquals(rootMap, inv.Target) {
-				continue
-			}
-			status, _ := rootMap["status"].(string)
-			if status == "Available" || status == "Ready" || status == "Complete" {
-				targetHealthy = true
-			} else {
-				return false
-			}
-
-		case o.Source == "kubix/routing-analysis" && inv.Target.Kind == "services":
-			if h, ok := rootMap["healthy"].(bool); ok {
-				if !h {
-					return false
+				if count != 0 {
+					allZero = false
 				}
-				targetHealthy = true
-			}
-
-		case o.Source == "kubernetes/nodes" && inv.Target.Kind == "nodes":
-			if !jsonRefEquals(rootMap, inv.Target) {
-				continue
-			}
-			status, _ := rootMap["status"].(string)
-			details, _ := rootMap["details"].(map[string]any)
-			if status != "Ready" || details["unschedulable"] == true {
-				return false
-			}
-			if conds, ok := details["conditions"].([]any); ok {
-				for _, raw := range conds {
-					cm, _ := raw.(map[string]any)
-					ct, _ := cm["type"].(string)
-					cs, _ := cm["status"].(string)
-					if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && cs == "True" {
-						return false
+				kind, _ := c["kind"].(string)
+				if kind == "init" {
+					initReady, _ := c["ready"].(bool)
+					if !initReady {
+						if st, ok := c["state"].(map[string]any); ok {
+							if term, ok := st["terminated"].(map[string]any); ok {
+								if code, ok := term["exit_code"].(float64); ok && code == 0 {
+									initReady = true
+								}
+							}
+						}
+					}
+					if !initReady {
+						allReady = false
+					}
+				} else {
+					ready, rok := c["ready"].(bool)
+					if !rok || !ready {
+						allReady = false
 					}
 				}
 			}
-			targetHealthy = true
+			a.PodContainersAllReady = allReady
+			a.PodContainersZeroRestart = allZero
+
+			condStatus := map[string]string{}
+			if conds, ok := details["conditions"].([]any); ok {
+				for n, raw := range conds {
+					cm, _ := raw.(map[string]any)
+					if cm == nil {
+						continue
+					}
+					ct, _ := cm["type"].(string)
+					csVal, _ := cm["status"].(string)
+					if ct != "" {
+						condStatus[ct] = csVal
+					}
+					if ct == "Ready" {
+						a.TargetReadyCondStatus = csVal
+						if n < len(condStatusPtrs) {
+							a.TargetReadyCondPtr = condStatusPtrs[n]
+						}
+					}
+				}
+			}
+			gatesSatisfied := true
+			if gates, ok := details["readiness_gates"].([]any); ok {
+				for _, rawGate := range gates {
+					if gType, ok := rawGate.(string); ok && gType != "" {
+						if condStatus[gType] != "True" {
+							gatesSatisfied = false
+						}
+					}
+				}
+			}
+			if status == "Running" && allReady && allZero && a.TargetReadyCondStatus == "True" && gatesSatisfied {
+				targetHealthy = true
+			} else {
+				targetUnhealthy = true
+			}
+
+		case o.Source == "kubernetes/pods" && inv.Target.Kind != "pods" && inv.Target.Kind != "nodes":
+			// Sampled child Pods for a Deployment/StatefulSet/DaemonSet/Job.
+			if podsList, ok := rootMap["pods"].([]any); ok {
+				a.ChildPodsSampled = true
+				if uCnt, ok := rootMap["unhealthy_count"].(float64); ok && uCnt > 0 {
+					a.ChildPodsUnhealthy = int(uCnt)
+					childUnhealthy = true
+				}
+				for _, raw := range podsList {
+					pm, _ := raw.(map[string]any)
+					if pm == nil {
+						continue
+					}
+					if sampledPodHasSignal(pm) {
+						childUnhealthy = true
+					}
+					if details, _ := pm["details"].(map[string]any); details != nil {
+						if cs, ok := details["containers"].([]any); ok {
+							for _, rawC := range cs {
+								cm, _ := rawC.(map[string]any)
+								if rc, ok := cm["restart_count"].(float64); ok && rc > 0 {
+									a.ChildPodRestartsFound = true
+									childUnhealthy = true
+								}
+							}
+						}
+					}
+				}
+			}
+
+		case o.Source == "kubernetes/pods" && inv.Target.Kind == "nodes":
+			if _, hasPods := rootMap["pods"].([]any); hasPods {
+				a.ChildPodsSampled = true
+				if cnt, ok := rootMap["count"].(float64); ok && cnt > 0 {
+					a.NodeNonRunningPods = int(cnt)
+					childUnhealthy = true
+				}
+			}
+
+		case (o.Source == "kubernetes/deployments" || o.Source == "kubernetes/statefulsets" || o.Source == "kubernetes/daemonsets" || o.Source == "kubernetes/jobs") && o.Ref == inv.Target && o.State == "captured":
+			if !jsonRefEquals(rootMap, inv.Target) {
+				continue
+			}
+			status, _ := rootMap["status"].(string)
+			a.TargetStatus = status
+			a.TargetStatusObsID = o.ID
+			switch o.Source {
+			case "kubernetes/deployments":
+				if status == "Available" {
+					targetHealthy = true
+				} else {
+					targetUnhealthy = true
+				}
+			case "kubernetes/statefulsets", "kubernetes/daemonsets":
+				if status == "Ready" {
+					targetHealthy = true
+				} else {
+					targetUnhealthy = true
+				}
+			case "kubernetes/jobs":
+				failedCount := float64(0)
+				if details, _ := rootMap["details"].(map[string]any); details != nil {
+					failedCount, _ = details["failed"].(float64)
+				}
+				if status == "Complete" && failedCount == 0 {
+					targetHealthy = true
+				} else {
+					targetUnhealthy = true
+				}
+			}
+
+		case o.Source == "kubix/routing-analysis" && inv.Target.Kind == "services" && o.State == "captured":
+			a.TargetStatusObsID = o.ID
+			if h, ok := rootMap["healthy"].(bool); ok {
+				if h {
+					targetHealthy = true
+				} else {
+					targetUnhealthy = true
+				}
+			}
+
+		case o.Source == "kubernetes/nodes" && inv.Target.Kind == "nodes" && o.State == "captured":
+			if !jsonRefEquals(rootMap, inv.Target) {
+				continue
+			}
+			status, _ := rootMap["status"].(string)
+			a.TargetStatus = status
+			a.TargetStatusObsID = o.ID
+			details, _ := rootMap["details"].(map[string]any)
+			nodeOK := status == "Ready" && details["unschedulable"] != true
+			if conds, ok := details["conditions"].([]any); ok {
+				for n, raw := range conds {
+					cm, _ := raw.(map[string]any)
+					ct, _ := cm["type"].(string)
+					cs, _ := cm["status"].(string)
+					if ct == "Ready" && cs == "True" && n < len(condStatusPtrs) {
+						a.TargetReadyCondPtr = condStatusPtrs[n]
+					}
+					if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && cs == "True" {
+						nodeOK = false
+					}
+				}
+			}
+			if nodeOK {
+				targetHealthy = true
+			} else {
+				targetUnhealthy = true
+			}
 		}
 	}
-	return targetHealthy
+
+	a.Healthy = targetHealthy &&
+		!targetUnhealthy &&
+		!childUnhealthy &&
+		!a.WarningEventsFound &&
+		!a.LogErrorsFound &&
+		!a.DiscardedLogs &&
+		a.Identity != IdentityReplaced &&
+		a.Identity != IdentityUnavailable &&
+		!a.IdentityChangedWithError
+	return a
 }
 
 // OrderedCaptureCitations prioritizes narrow log lines, then JSON pointers,
@@ -972,7 +1714,15 @@ func GapsSection(inv *core.Investigation) string {
 					break
 				}
 			}
-			add(o.Title+" ("+o.State+"): "+strings.Join(o.Errors, "; "), id)
+			detail := strings.Join(o.Errors, "; ")
+			if detail == "" && len(o.Notes) > 0 {
+				detail = strings.Join(o.Notes, "; ")
+			}
+			if detail != "" {
+				add(o.Title+" ("+o.State+"): "+detail, id)
+			} else {
+				add(o.Title+" ("+o.State+")", id)
+			}
 		}
 		for _, note := range o.Notes {
 			lower := strings.ToLower(note)

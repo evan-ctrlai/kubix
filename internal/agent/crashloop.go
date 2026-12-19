@@ -44,7 +44,7 @@ func (i *Investigator) Investigate(ctx context.Context, target core.ResourceRef,
 	case i.gate <- struct{}{}:
 		defer func() { <-i.gate }()
 	case <-ctx.Done():
-		return core.Answer{Text: "Investigation cancelled."}
+		return core.Answer{Text: "Investigation cancelled.", Outcome: *core.OutcomeFromContextErr(ctx.Err())}
 	}
 	ctx, cancel := context.WithTimeout(ctx, i.settings.InvestigationTimeout)
 	defer cancel()
@@ -75,10 +75,10 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 	onEvent("Finding the pod to investigate…")
 	result := i.execute(ctx, "list_resources", `{"kind":"pods","limit":100}`)
 	if ctx.Err() != nil {
-		return core.Answer{Text: "Investigation cancelled or reached its time budget.", Resources: result.Resources, Evidence: []core.ToolResult{result}}
+		return core.Answer{Question: question, Text: "Investigation cancelled or reached its time budget.", Resources: result.Resources, Evidence: []core.ToolResult{result}, Outcome: *core.OutcomeFromContextErr(ctx.Err())}
 	}
 	if len(result.Errors) > 0 {
-		return core.Answer{Text: "Could not discover a pod to investigate.\n\n" + investigationProse(strings.Join(result.Errors, "; "), 2000), Resources: result.Resources, Evidence: []core.ToolResult{result}}
+		return core.Answer{Question: question, Text: "Could not discover a pod to investigate.\n\n" + investigationProse(strings.Join(result.Errors, "; "), 2000), Resources: result.Resources, Evidence: []core.ToolResult{result}, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "could not discover a pod to investigate", Gaps: result.Errors}}
 	}
 	matches, exactMatches := []core.Resource{}, []core.Resource{}
 	for _, resource := range result.Resources {
@@ -112,7 +112,7 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 		} else {
 			text = "The bounded discovery did not identify a unique target. " + text
 		}
-		return core.Answer{Text: text, Resources: result.Resources, Evidence: []core.ToolResult{result}}
+		return core.Answer{Question: question, Text: text, Resources: result.Resources, Evidence: []core.ToolResult{result}, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: text}}
 	}
 	limitations := []string{}
 	if result.Data["limited"] == true || result.Data["truncated"] == true {
@@ -124,7 +124,8 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 func (i *Investigator) investigateTool(ctx context.Context, question string, selected *core.ResourceRef, raw string, onEvent func(string), allowModel bool) core.Answer {
 	args, err := decodeArguments("investigate_pod", raw)
 	if err != nil {
-		return core.Answer{Text: "The model requested invalid investigation arguments. Select a pod and press i to investigate it."}
+		msg := "The model requested invalid investigation arguments. Select a pod and press i to investigate it."
+		return core.Answer{Question: SanitizeQuestion(question), Text: msg, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: msg}}
 	}
 	target := core.ResourceRef{Kind: "pods", Namespace: args.namespace, Name: args.name}
 	if selected != nil && selected.Kind == target.Kind && selected.Namespace == target.Namespace && selected.Name == target.Name {
@@ -134,25 +135,31 @@ func (i *Investigator) investigateTool(ctx context.Context, question string, sel
 }
 
 func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel bool, limitations []string) core.Answer {
+	question = SanitizeQuestion(question)
 	resourceCollector, hasResourceCollector := i.backend.(core.ResourceCollector)
 	crashCollector, hasCrashCollector := i.backend.(core.CrashLoopCollector)
 	if !hasResourceCollector && !hasCrashCollector {
-		return core.Answer{Text: "This backend does not support captured investigations."}
+		msg := "This backend does not support captured investigations."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if !supportedInvestigationTarget(target) || len(target.Name) > 253 || len(target.Namespace) > 63 || len(container) > 63 {
-		return core.Answer{Text: "Choose a supported resource (pod, deployment, statefulset, daemonset, job, service, or node) to investigate."}
+		msg := "Choose a supported resource (pod, deployment, statefulset, daemonset, job, service, or node) to investigate."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if target.Kind != "pods" && !hasResourceCollector {
-		return core.Answer{Text: "This backend only supports captured Pod investigations."}
+		msg := "This backend only supports captured Pod investigations."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if target.Kind != "nodes" && target.Kind != "namespace" && target.Namespace == "" {
-		return core.Answer{Text: "Choose a resource with an explicit namespace to investigate."}
+		msg := "Choose a resource with an explicit namespace to investigate."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if target.Kind != "nodes" && i.backend.Namespace() != "" && target.Namespace != "" && target.Namespace != i.backend.Namespace() {
-		return core.Answer{Text: "The resource is outside the configured namespace scope."}
+		msg := "The resource is outside the configured namespace scope."
+		return core.Answer{Question: question, Text: msg, Outcome: core.OperationOutcome{Status: core.StatusInvalid, Usable: false, Message: msg}}
 	}
 	if ctx.Err() != nil {
-		return core.Answer{Text: "Investigation cancelled or reached its time budget."}
+		return core.Answer{Question: question, Text: "Investigation cancelled or reached its time budget.", Outcome: *core.OutcomeFromContextErr(ctx.Err())}
 	}
 	var inv *core.Investigation
 	if hasResourceCollector {
@@ -173,35 +180,43 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		inv.FinishedAt = time.Now().UTC()
 	}
 	addFocusedCitations(inv)
-	finish := func(text string) core.Answer {
+	invOutcome := core.EvaluateInvestigationOutcome(inv)
+	if ctx.Err() != nil {
+		invOutcome = *core.OutcomeFromContextErr(ctx.Err())
+	}
+	inv.Outcome = invOutcome.Clone()
+	finish := func(text string, outcome core.OperationOutcome) core.Answer {
 		if i.demo {
 			text = "**Synthetic demo evidence.**\n\n" + text
 		}
 		text = redact.Text(text, 16000)
-		i.history = append(i.history, Message{Role: "user", Content: redact.Text(question, 4000)}, Message{Role: "assistant", Content: redact.Text(investigationReferences.ReplaceAllString(text, ""), 3000)})
+		i.history = append(i.history, Message{Role: "user", Content: QuestionHistoryEntry(question)}, Message{Role: "assistant", Content: redact.Text(investigationReferences.ReplaceAllString(text, ""), 3000)})
 		if len(i.history) > 6 {
 			i.history = i.history[len(i.history)-6:]
 		}
-		return core.Answer{Text: text, Resources: inv.Resources, Investigation: inv}
+		return core.Answer{Question: question, Text: text, Resources: inv.Resources, Investigation: inv, Outcome: outcome}
 	}
 	fallback := deterministicInvestigation(inv)
 	if reason := conservativeCaptureReason(inv); reason != "" {
-		return finish(reason + "\n\n" + fallback)
+		return finish(reason+"\n\n"+fallback, invOutcome)
 	}
 	if i.model == nil || !allowModel {
-		return finish(fallback)
+		return finish(fallback, invOutcome)
 	}
 	if ctx.Err() != nil {
-		return finish("Investigation cancelled or reached its time budget. Captured evidence remains available.\n\n" + fallback)
+		return finish("Model summary unavailable; showing the collected observations.\n\n"+fallback, *core.OutcomeFromContextErr(ctx.Err()))
 	}
 	payload, visible := encodeInvestigation(inv)
-	if len(visible) == 0 || !hasCapturedPayload(inv) {
-		return finish(fallback)
+	if !invOutcome.Usable || len(visible) == 0 || !hasCapturedPayload(inv) {
+		return finish(fallback, invOutcome)
 	}
-	messages := []Message{{Role: "system", Content: investigationPrompt}, {Role: "user", Content: "Question: " + redact.Text(question, 32000) + "\n\nCaptured evidence:\n" + payload}}
+	messages := []Message{{Role: "system", Content: investigationPrompt}, {Role: "user", Content: "Question: " + question + "\n\nCaptured evidence:\n" + payload}}
 	encoded, err := json.Marshal(messages)
 	if err != nil || len(encoded) > MaxContextChars {
-		return finish("The capture exceeded the model context budget; showing the collected observations.\n\n" + fallback)
+		out := invOutcome
+		out.Status = core.StatusPartial
+		out.Gaps = append(append([]string(nil), out.Gaps...), "The capture exceeded the model context budget; showing the collected observations.")
+		return finish("The capture exceeded the model context budget; showing the collected observations.\n\n"+fallback, out)
 	}
 	onEvent("Summarizing the captured evidence…")
 	requestCtx, cancel := context.WithTimeout(ctx, i.settings.Timeout)
@@ -210,22 +225,33 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		schema := investigationSchema(inv, visible)
 		if len(schema) == 0 {
 			cancel()
-			return finish(fallback)
+			return finish(fallback, invOutcome)
 		}
 		message, err = structured.CompleteStructured(requestCtx, messages, schema)
 	} else {
 		message, err = i.model.Complete(requestCtx, messages, nil)
 	}
 	cancel()
-	if err != nil || ctx.Err() != nil || len(message.ToolCalls) > 0 {
-		return finish("Model summary unavailable; showing the collected observations.\n\n" + fallback)
+	if ctx.Err() != nil {
+		return finish("Model summary unavailable; showing the collected observations.\n\n"+fallback, *core.OutcomeFromContextErr(ctx.Err()))
+	}
+	if err != nil || len(message.ToolCalls) > 0 {
+		out := invOutcome
+		out.Status = core.StatusPartial
+		out.Usable = true
+		out.Gaps = append(append([]string(nil), out.Gaps...), "Model summary unavailable; showing deterministic observations.")
+		return finish("Model summary unavailable; showing the collected observations.\n\n"+fallback, out)
 	}
 	text, err := renderInvestigationSummary(message.Content, inv, visible)
 	if err != nil {
 		onEvent("Model summary rejected: " + err.Error())
-		return finish("The model summary did not meet the evidence requirements and was discarded.\n\n" + fallback)
+		out := invOutcome
+		out.Status = core.StatusPartial
+		out.Usable = true
+		out.Gaps = append(append([]string(nil), out.Gaps...), "Model summary rejected; showing deterministic observations.")
+		return finish("The model summary did not meet the evidence requirements and was discarded.\n\n"+fallback, out)
 	}
-	return finish(text)
+	return finish(text, invOutcome)
 }
 
 func supportedInvestigationTarget(target core.ResourceRef) bool {

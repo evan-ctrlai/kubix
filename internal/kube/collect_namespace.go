@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
-	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEvent func(string)) *core.Investigation {
@@ -23,7 +22,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	}
 	c, cancel := newCaptureSession(b, ctx, "namespace", scope, target, namespaceMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	if err != nil {
 		c.gap("Namespace scope", "kubernetes/namespaces", target, "", err.Error())
@@ -74,17 +73,23 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		capped := min(len(unhealthyRaw), 20)
 		unhealthy := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			r := podResource(unhealthyRaw[i].pod)
+			r, st := podResourceWithStats(unhealthyRaw[i].pod)
+			c.addRedactStats(st)
 			unhealthy = append(unhealthy, r)
 			c.addResource(r)
 		}
-		truncated := podList.Continue != "" || len(podList.Items) >= 100 || len(unhealthyRaw) > capped
+		fetchedCount := healthyCount + len(unhealthyRaw)
+		omittedCount := len(unhealthyRaw) - capped
+		truncated := podList.Continue != "" || len(podList.Items) >= 100 || omittedCount > 0
 		podObs.State, podObs.ResourceVersion = "sampled", podList.ResourceVersion
 		if truncated {
 			c.limit("Namespace Pods sample was bounded (up to 100 fetched, top 20 unhealthy retained); additional pods may exist")
 		}
 		podObs.Payload = c.json(map[string]any{
 			"total_sampled":   len(podList.Items),
+			"fetched_count":   fetchedCount,
+			"retained_count":  len(unhealthy),
+			"omitted_count":   omittedCount,
 			"healthy_count":   healthyCount,
 			"unhealthy_count": len(unhealthyRaw),
 			"unhealthy_pods":  unhealthy,
@@ -131,17 +136,23 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		capped := min(len(unhealthyDeps), 20)
 		degraded := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			r := deploymentResource(unhealthyDeps[i].dep)
+			r, st := deploymentResourceWithStats(unhealthyDeps[i].dep)
+			c.addRedactStats(st)
 			degraded = append(degraded, r)
 			c.addResource(r)
 		}
-		truncated := depList.Continue != "" || len(depList.Items) >= 100 || len(unhealthyDeps) > capped
+		fetchedCount := availableCount + len(unhealthyDeps)
+		omittedCount := len(unhealthyDeps) - capped
+		truncated := depList.Continue != "" || len(depList.Items) >= 100 || omittedCount > 0
 		depObs.State, depObs.ResourceVersion = "sampled", depList.ResourceVersion
 		if truncated {
 			c.limit("Namespace Deployments sample was bounded; additional deployments may exist")
 		}
 		depObs.Payload = c.json(map[string]any{
 			"total_sampled":        len(depList.Items),
+			"fetched_count":        fetchedCount,
+			"retained_count":       len(degraded),
+			"omitted_count":        omittedCount,
 			"available_count":      availableCount,
 			"degraded_count":       len(unhealthyDeps),
 			"degraded_deployments": degraded,
@@ -150,7 +161,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		c.add(depObs)
 	}
 
-	// 3. Bounded Services page.
+	// 3. Bounded Services page (up to 50 fetched, 20 retained).
 	svcQuery := fmt.Sprintf("LIST services namespace=%s limit=50", scope)
 	svcList, svcObs := captureRead(c, "Namespace Services", "kubernetes/services", target, svcQuery, func(ctx context.Context) (*corev1.ServiceList, error) {
 		return b.client.CoreV1().Services(scope).List(ctx, metav1.ListOptions{Limit: 50})
@@ -158,22 +169,49 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	if svcList == nil {
 		c.add(svcObs)
 	} else {
-		services := make([]core.Resource, 0, min(len(svcList.Items), 20))
+		const maxRetainedServices = 20
+		fetched := 0
+		services := make([]core.Resource, 0, min(len(svcList.Items), maxRetainedServices))
 		for i := range svcList.Items {
 			item := &svcList.Items[i]
 			if scope != "" && item.Namespace != scope {
 				continue
 			}
-			if len(services) < 20 {
-				services = append(services, serviceResource(item))
+			fetched++
+			if len(services) < maxRetainedServices {
+				r, st := serviceResourceWithStats(item)
+				c.addRedactStats(st)
+				services = append(services, r)
 			}
 		}
-		truncated := svcList.Continue != "" || len(svcList.Items) >= 50
+		retained := len(services)
+		omitted := fetched - retained
+		hasMorePages := svcList.Continue != ""
+		truncated := hasMorePages || omitted > 0 || len(svcList.Items) >= 50
 		svcObs.State, svcObs.ResourceVersion = "sampled", svcList.ResourceVersion
+		if truncated {
+			switch {
+			case omitted > 0 && hasMorePages:
+				note := fmt.Sprintf("Namespace Services sample was truncated: retained %d of %d fetched (%d omitted by the %d-Service cap, plus additional API pages)", retained, fetched, omitted, maxRetainedServices)
+				svcObs.Notes = append(svcObs.Notes, note)
+				c.limit(note)
+			case omitted > 0:
+				note := fmt.Sprintf("Namespace Services sample was truncated: retained %d of %d fetched (%d omitted by the %d-Service cap)", retained, fetched, omitted, maxRetainedServices)
+				svcObs.Notes = append(svcObs.Notes, note)
+				c.limit(note)
+			default:
+				note := "Namespace Services sample was truncated; additional Services exist beyond this page"
+				svcObs.Notes = append(svcObs.Notes, note)
+				c.limit(note)
+			}
+		}
 		svcObs.Payload = c.json(map[string]any{
-			"total_sampled": len(svcList.Items),
-			"services":      services,
-			"truncated":     truncated,
+			"total_sampled":  fetched,
+			"fetched_count":  fetched,
+			"retained_count": retained,
+			"omitted_count":  omitted,
+			"services":       services,
+			"truncated":      truncated,
 		}, &svcObs)
 		c.add(svcObs)
 	}
@@ -209,10 +247,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		events := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
 			event := *rawEvents[i].ev
-			var stats redact.Stats
-			event.Message, stats = redact.TextWithStats(event.Message, 1000)
-			c.addRedactStats(stats)
-			r := eventResource(&event)
+			r, resStats := eventResourceWithStats(&event)
+			c.addRedactStats(resStats)
 			if validRef(r.Ref) {
 				events = append(events, r)
 			}

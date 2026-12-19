@@ -7,13 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/evan-ctrlai/kubix/internal/agent"
 	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/config"
 	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 // extractSubcommand finds the first non-flag token if it matches a known CLI
@@ -219,6 +219,11 @@ func runCollect(ctx context.Context, opts Options, backend core.Backend, stdout,
 	}
 	inv := collector.CollectInvestigation(collectCtx, target, opts.Container, onEvent)
 	b := bundle.Build(inv, Version, opts.Demo)
+	outcome := core.EvaluateInvestigationOutcome(b.Investigation)
+	if collectCtx.Err() != nil {
+		outcome = *core.OutcomeFromContextErr(collectCtx.Err())
+		b.Investigation.Outcome = outcome.Clone()
+	}
 
 	var output []byte
 	if opts.Format == "json" {
@@ -232,11 +237,23 @@ func runCollect(ctx context.Context, opts Options, backend core.Backend, stdout,
 		output = []byte(bundle.RenderMarkdown(b, opts.Verbose))
 	}
 
-	if err := writeCLIOutput(opts.OutPath, output, stdout); err != nil {
-		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
+	if !outcome.Usable {
+		if strings.TrimSpace(opts.OutPath) == "" {
+			if _, werr := stdout.Write(output); werr != nil {
+				fmt.Fprintf(stderr, "failed to write output: %v\n", werr)
+			}
+		}
+		if outcome.Message != "" {
+			fmt.Fprintln(stderr, redact.Text(outcome.Message, 1000))
+		}
+		if outcome.Status == core.StatusInvalid {
+			return 2
+		}
 		return 1
 	}
-	if collectCtx.Err() != nil || !hasCapturedObservation(b.Investigation) {
+
+	if err := writeCLIOutputCtx(collectCtx, opts.OutPath, output, stdout); err != nil {
+		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
 		return 1
 	}
 	return 0
@@ -250,33 +267,46 @@ func runAsk(ctx context.Context, opts Options, backend core.Backend, settings co
 	if strings.TrimSpace(opts.Target) != "" {
 		ref, err := ParseTargetRef([]string{opts.Target}, backend.Namespace())
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, redact.Text(err.Error(), 1000))
 			return 2
 		}
 		selected = &ref
 	}
+	question := agent.SanitizeQuestion(strings.Join(opts.Args, " "))
+	if question == "" {
+		fmt.Fprintln(stderr, "a question is required")
+		return 2
+	}
 	investigator := agent.New(backend, settings, opts.Demo)
 	defer investigator.Close()
 
-	question := strings.TrimSpace(strings.Join(opts.Args, " "))
 	onEvent := func(msg string) {
 		if !opts.Quiet {
-			fmt.Fprintln(stderr, "· "+msg)
+			fmt.Fprintln(stderr, "· "+redact.Text(msg, 500))
 		}
 	}
 	answer := investigator.Ask(ctx, question, selected, onEvent)
+	sanitizedQuestion := answer.Question
+	if sanitizedQuestion == "" {
+		sanitizedQuestion = question
+	}
+	outcome := answer.Outcome
+	if ctx.Err() != nil && outcome.Status != core.StatusCanceled && outcome.Status != core.StatusTimedOut {
+		outcome = *core.OutcomeFromContextErr(ctx.Err())
+	}
 
 	var output []byte
 	var err error
 	if opts.Format == "json" {
 		envelope := map[string]any{
-			"question":  question,
+			"question":  sanitizedQuestion,
 			"context":   backend.ContextName(),
 			"namespace": backend.Namespace(),
 			"target":    selected,
 			"answer":    answer.Text,
 			"resources": answer.Resources,
 			"evidence":  answer.Evidence,
+			"outcome":   outcome,
 		}
 		if answer.Investigation != nil {
 			envelope["investigation"] = answer.Investigation
@@ -291,32 +321,33 @@ func runAsk(ctx context.Context, opts Options, backend core.Backend, settings co
 		output = []byte(strings.TrimRight(answer.Text, "\n") + "\n")
 	}
 
-	if err := writeCLIOutput(opts.OutPath, output, stdout); err != nil {
-		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
+	if outcome.Status == core.StatusInvalid {
+		if outcome.Message != "" {
+			fmt.Fprintln(stderr, redact.Text(outcome.Message, 1000))
+		} else {
+			fmt.Fprintln(stderr, redact.Text(answer.Text, 1000))
+		}
+		return 2
+	}
+	if !outcome.Usable {
+		if strings.TrimSpace(opts.OutPath) == "" {
+			if _, werr := stdout.Write(output); werr != nil {
+				fmt.Fprintf(stderr, "failed to write output: %v\n", werr)
+			}
+		}
+		if outcome.Message != "" {
+			fmt.Fprintln(stderr, redact.Text(outcome.Message, 1000))
+		}
 		return 1
 	}
-	if ctx.Err() != nil {
+
+	if err := writeCLIOutputCtx(ctx, opts.OutPath, output, stdout); err != nil {
+		fmt.Fprintf(stderr, "failed to write output: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
 func hasCapturedObservation(inv *core.Investigation) bool {
-	if inv == nil {
-		return false
-	}
-	for _, o := range inv.Observations {
-		if o.State == "captured" || o.State == "sampled" {
-			return true
-		}
-	}
-	return false
-}
-
-func writeCLIOutput(path string, data []byte, stdout io.Writer) error {
-	if strings.TrimSpace(path) == "" {
-		_, err := stdout.Write(data)
-		return err
-	}
-	return os.WriteFile(path, data, 0600)
+	return core.EvaluateInvestigationOutcome(inv).Usable
 }

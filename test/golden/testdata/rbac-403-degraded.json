@@ -353,6 +353,17 @@
       "sensitive_keys_redacted": 0,
       "controls_stripped": 0,
       "truncations": 0
+    },
+    "outcome": {
+      "status": "partial",
+      "usable": true,
+      "gaps": [
+        "ReplicaSet owner (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource.",
+        "Pod events (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource.",
+        "Assigned Node · worker-restricted-02 (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource.",
+        "Previous logs · billing (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource.",
+        "Current logs · billing (unavailable): Kubernetes denied this read (403); check read-only RBAC for the resource."
+      ]
     }
   }
 }

@@ -39,7 +39,15 @@ func (b *Backend) CollectInvestigation(ctx context.Context, target core.Resource
 	}
 	inv := core.NewKindInvestigation(invKind, b.ContextName(), target.Namespace, target)
 	inv.Limitations = []string{"This is synthetic demonstration evidence, not a live cluster."}
-	defer func() { inv.FinishedAt = time.Now().UTC() }()
+	defer func() {
+		inv.FinishedAt = time.Now().UTC()
+		if out := core.OutcomeFromContextErr(ctx.Err()); out != nil {
+			inv.Outcome = out
+			return
+		}
+		out := core.EvaluateInvestigationOutcome(inv)
+		inv.Outcome = &out
+	}()
 
 	if invKind == "unsupported" || target.Name == "" {
 		inv.AddObservation(core.Observation{
@@ -151,7 +159,15 @@ func (b *Backend) collectDemoNamespace(ctx context.Context, namespace string, on
 	target := core.ResourceRef{Kind: "namespace", Namespace: namespace, Name: namespace}
 	inv := core.NewKindInvestigation("namespace", b.ContextName(), namespace, target)
 	inv.Limitations = []string{"This is synthetic demonstration evidence, not a live cluster."}
-	defer func() { inv.FinishedAt = time.Now().UTC() }()
+	defer func() {
+		inv.FinishedAt = time.Now().UTC()
+		if out := core.OutcomeFromContextErr(ctx.Err()); out != nil {
+			inv.Outcome = out
+			return
+		}
+		out := core.EvaluateInvestigationOutcome(inv)
+		inv.Outcome = &out
+	}()
 
 	if onEvent != nil {
 		onEvent("Capturing synthetic namespace snapshot")

@@ -194,6 +194,7 @@ func TestHealthyPodWithoutWarningsOrErrorsSkipsSpeculativeDiagnosis(t *testing.T
 	b.inv.Citations = nil
 	ref := b.inv.Target
 	r := core.Resource{Ref: ref, Status: "Running", Details: map[string]any{
+		"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
 		"containers": []any{map[string]any{"name": "web", "ready": true, "restart_count": 0}},
 	}}
 	raw, _ := json.Marshal(r)

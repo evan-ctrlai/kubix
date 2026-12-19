@@ -39,8 +39,11 @@ type EvidenceCitation struct {
 	LineEnd       int    `json:"line_end,omitempty"`
 }
 
-// RedactionStats records integer counts of scrubbed items during capture.
-// It never records or exposes redacted values.
+// RedactionStats records integer counts of scrubbed items and sanitizations
+// during capture. It never records or exposes redacted values.
+// SecretsRedacted and SensitiveKeysRedacted measure credential/key redactions;
+// ControlsStripped and Truncations measure terminal-control stripping and
+// bounded size truncations separately.
 type RedactionStats struct {
 	SecretsRedacted       int `json:"secrets_redacted"`
 	SensitiveKeysRedacted int `json:"sensitive_keys_redacted"`
@@ -55,8 +58,19 @@ func (r *RedactionStats) Add(other RedactionStats) {
 	r.Truncations += other.Truncations
 }
 
+// RedactedTotal returns only secret and sensitive-key redactions.
+func (r RedactionStats) RedactedTotal() int {
+	return r.SecretsRedacted + r.SensitiveKeysRedacted
+}
+
+// SanitizedTotal returns non-secret sanitization counts (stripped controls and truncations).
+func (r RedactionStats) SanitizedTotal() int {
+	return r.ControlsStripped + r.Truncations
+}
+
+// Total returns all recorded transformations across redaction and sanitization.
 func (r RedactionStats) Total() int {
-	return r.SecretsRedacted + r.SensitiveKeysRedacted + r.ControlsStripped + r.Truncations
+	return r.RedactedTotal() + r.SanitizedTotal()
 }
 
 type Investigation struct {
@@ -72,6 +86,7 @@ type Investigation struct {
 	Citations    []EvidenceCitation `json:"citations"`
 	Limitations  []string           `json:"limitations,omitempty"`
 	Redactions   RedactionStats     `json:"redactions"`
+	Outcome      *OperationOutcome  `json:"outcome,omitempty"`
 }
 
 // CrashLoopCollector is an optional, narrowly scoped read-only capability.
@@ -345,6 +360,7 @@ func (i *Investigation) Clone() *Investigation {
 	for n := range clone.Resources {
 		clone.Resources[n].Details = cloneDetailsMap(i.Resources[n].Details)
 	}
+	clone.Outcome = i.Outcome.Clone()
 	return &clone
 }
 

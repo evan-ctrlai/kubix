@@ -57,8 +57,15 @@ TUI, headless CLI (`kubix collect` / `kubix ask`), and stdio MCP server (`kubix 
   `bundle.Build` (`inv.Clone()`), and never mutate stored `*core.Investigation`
   instances during `RenderMarkdown`, `json.Marshal`, or `toolReadCitation`.
 - Enforce the 16 KiB UTF-8 byte cap on all `kubix_read_citation` paths (pointer,
-  line-range, and fallback) and the strict 64 KiB byte budget (including suffix)
-  via `truncateMCPResponse`.
+  line-range, and fallback) and the strict 64 KiB encoded UTF-8 byte budget
+  (`65,536` bytes, including JSON escaping and indentation) **before** final
+  serialization in `toolJSON` and `compactBundleResponse`. Never slice serialized
+  JSON or append prose after it: return valid JSON envelopes (reducing lists by
+  whole items, returning a compact bundle envelope with `truncated: true`,
+  `coverage`, and bounded `citation_ids` while keeping the full sanitized capture
+  in the session cache, or returning a bounded explicit `toolError` when a useful
+  response cannot fit). Retain `truncateMCPResponse` unit and fuzz coverage for
+  UTF-8 text bounding and malformed bytes.
 
 ## 4. Bundle Parsing & Schema Seam (`internal/bundle`, `internal/core`)
 

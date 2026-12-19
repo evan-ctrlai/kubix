@@ -18,7 +18,13 @@ const (
 	truncationLineMarker = "\n[TRUNCATED]"
 )
 
-// Stats records integer counts of scrubbed items without storing redacted data.
+// Stats records integer counts of scrubbed items and text sanitizations
+// without storing redacted data.
+//
+// Redaction counts (SecretsRedacted, SensitiveKeysRedacted) measure credential
+// values and sensitive map keys replaced with [REDACTED]. Sanitization counts
+// (ControlsStripped, Truncations) measure removed ANSI/control sequences and
+// size-limit truncations separately so truncations never inflate redaction totals.
 type Stats struct {
 	SecretsRedacted       int `json:"secrets_redacted"`
 	SensitiveKeysRedacted int `json:"sensitive_keys_redacted"`
@@ -33,8 +39,20 @@ func (s *Stats) Add(other Stats) {
 	s.Truncations += other.Truncations
 }
 
+// RedactedTotal returns only credential and sensitive-key redactions.
+func (s Stats) RedactedTotal() int {
+	return s.SecretsRedacted + s.SensitiveKeysRedacted
+}
+
+// SanitizedTotal returns non-secret sanitization transformations
+// (stripped terminal controls and length/size truncations).
+func (s Stats) SanitizedTotal() int {
+	return s.ControlsStripped + s.Truncations
+}
+
+// Total returns all recorded transformations across redaction and sanitization.
 func (s Stats) Total() int {
-	return s.SecretsRedacted + s.SensitiveKeysRedacted + s.ControlsStripped + s.Truncations
+	return s.RedactedTotal() + s.SanitizedTotal()
 }
 
 var (
@@ -771,6 +789,12 @@ func hasUnicodeFoldRune(s string) bool {
 		}
 	}
 	return false
+}
+
+// IsSensitiveKey reports whether a map or label key name indicates a sensitive
+// credential field whose associated value should be redacted.
+func IsSensitiveKey(k string) bool {
+	return isSensitiveKey(k)
 }
 
 func isSensitiveKey(k string) bool {
