@@ -64,6 +64,143 @@ func TestR02ServiceCoverageAndUnreadableSources(t *testing.T) {
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.5"}, Conditions: discoveryv1.EndpointConditions{Ready: &readyTrue}}},
 	}
 
+	for _, tc := range []struct {
+		kind, title, ready, derived string
+		items, endpoints            int
+	}{
+		{"pods", "Selector-matched Pods", "ready_count", "ready_pods", 18, 0},
+		{"endpointslices", "Service EndpointSlices", "ready_endpoints", "ready_endpoints", 18, 25},
+		{"endpointslices", "Service EndpointSlices", "ready_endpoints", "ready_endpoints", 1, 150},
+	} {
+		t.Run(fmt.Sprintf("retention %d %s", tc.items, tc.kind), func(t *testing.T) {
+			objects := []runtime.Object{baseSvc}
+			var projected []core.Resource
+			if tc.kind == "pods" {
+				objects = append(objects, healthySlice)
+				for i := range tc.items {
+					p := healthyPod.DeepCopy()
+					p.Name = fmt.Sprintf("orders-%02d", i)
+					p.UID = types.UID(p.Name)
+					p.Status.Message = strings.Repeat("x", 1900)
+					p.Status.Conditions[0].Message = p.Status.Message
+					p.Spec.Containers[0].Ports[0].Name = "metrics"
+					objects = append(objects, p)
+					projected = append(projected, podResource(p))
+				}
+			} else {
+				objects = append(objects, healthyPod)
+				for i := range tc.items {
+					s := healthySlice.DeepCopy()
+					s.Name = fmt.Sprintf("orders-es-%02d", i)
+					s.UID = types.UID(s.Name)
+					s.Endpoints = nil
+					for j := range tc.endpoints {
+						ep := healthySlice.Endpoints[0]
+						ep.Addresses = []string{fmt.Sprintf("10.0.%d.%d", i, j+1)}
+						ep.TargetRef = &corev1.ObjectReference{Kind: "Pod", Namespace: "apps", Name: fmt.Sprintf("orders-backend-worker-deployment-%02d-%02d", i, j)}
+						s.Endpoints = append(s.Endpoints, ep)
+					}
+					objects = append(objects, s)
+					projected = append(projected, endpointSliceResource(s))
+				}
+			}
+			raw, err := json.Marshal(projected)
+			if err != nil || (len(raw) > observationByteLimit) != (tc.items > 1) {
+				t.Fatalf("unexpected projected array size %d: %v", len(raw), err)
+			}
+			inv := NewWithClient(fake.NewClientset(objects...), "test", "apps").CollectInvestigation(context.Background(), resourceRef("services", baseSvc.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			source := findObservation(t, b.Investigation, tc.title)
+			analysis := findObservation(t, b.Investigation, "Service routing analysis")
+			var page map[string]any
+			if err := json.Unmarshal([]byte(source.Payload), &page); err != nil {
+				t.Fatal(err)
+			}
+			id, _ := core.JSONPointerValue(analysis.Payload, "/source_observations/"+tc.kind)
+			want := float64(tc.items * max(1, tc.endpoints))
+			count, _ := core.JSONPointerValue(analysis.Payload, "/"+tc.derived)
+			if id != source.ID || page[tc.ready] != want || count != want || len(source.Payload) > observationByteLimit {
+				t.Fatalf("source %v (%d -> %d bytes): ready=%v, derived=%v, want %v", id, len(raw), len(source.Payload), page[tc.ready], count, want)
+			}
+			if inv.Outcome == nil || inv.Outcome.Status != core.StatusPartial || !inv.Outcome.Usable || len(inv.Outcome.Gaps) == 0 {
+				t.Fatalf("detail loss must produce a usable partial: %+v", inv.Outcome)
+			}
+			coverage, _ := core.JSONPointerValue(analysis.Payload, "/"+tc.kind+"_coverage")
+			if coverage != "complete" || page["coverage"] != coverage || strings.Contains(analysis.Payload, "unseen Pods") {
+				t.Fatalf("local loss misreported as API pagination: %s", analysis.Payload)
+			}
+			if tc.kind == "pods" {
+				healthy, _ := core.JSONPointerValue(analysis.Payload, "/healthy")
+				if healthy != false || strings.Contains(analysis.Payload, "not declared") {
+					t.Fatalf("claimed port status without retained Pod details: %s", analysis.Payload)
+				}
+			}
+			retained, ok := page[tc.kind].([]any)
+			if !ok || len(inv.Resources) != len(retained)+2 {
+				t.Fatalf("browser and retained details differ: %d resources for %d retained rows", len(inv.Resources), len(retained))
+			}
+			if tc.items > 1 && (len(retained) >= tc.items || page["omitted_count"] != float64(tc.items-len(retained))) {
+				t.Fatalf("expected local truncation, retained=%d omitted=%v", len(retained), page["omitted_count"])
+			}
+			for _, c := range b.Investigation.Citations {
+				if c.ObservationID == source.ID && c.JSONPointer == "/"+tc.ready && strings.Contains(b.SummaryMarkdown, "["+c.ID+"]") {
+					return
+				}
+			}
+			t.Fatalf("missing cited source aggregate /%s in %s", tc.ready, b.SummaryMarkdown)
+		})
+	}
+
+	for _, source := range []string{"Service snapshot", "Selector-matched Pods"} {
+		t.Run("omitted port on "+source, func(t *testing.T) {
+			svc, pod := baseSvc.DeepCopy(), healthyPod.DeepCopy()
+			var ports []corev1.ContainerPort
+			for i := range 20 {
+				name := fmt.Sprintf("alt-%d", i)
+				if source == "Service snapshot" {
+					sp := baseSvc.Spec.Ports[0]
+					sp.Name, sp.Port = name, int32(1000+i)
+					svc.Spec.Ports = append(svc.Spec.Ports, sp)
+				} else {
+					ports = append(ports, corev1.ContainerPort{Name: name, ContainerPort: int32(1000 + i)})
+				}
+			}
+			if source == "Service snapshot" {
+				svc.Spec.Ports[20].TargetPort = intstr.FromString("absent")
+			} else {
+				pod.Spec.Containers[0].Ports = append(ports, pod.Spec.Containers[0].Ports...)
+			}
+			inv := NewWithClient(fake.NewClientset(svc, pod, healthySlice), "test", "apps").CollectInvestigation(context.Background(), resourceRef("services", svc.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			analysis := findObservation(t, inv, "Service routing analysis")
+			if inv.Outcome.Status != core.StatusPartial || !strings.Contains(strings.Join(inv.Outcome.Gaps, " "), source) ||
+				bundle.IsHealthyCapture(inv) || strings.Contains(analysis.Payload, "not declared") || !strings.Contains(b.SummaryMarkdown, "Target ports could not be checked") {
+				t.Fatalf("unsupported routing conclusion: %+v\n%s", inv.Outcome, b.SummaryMarkdown)
+			}
+			if !strings.Contains(b.SummaryMarkdown, "1/1 effectively ready") || !strings.Contains(b.SummaryMarkdown, "1 Ready") || strings.Contains(analysis.Payload, `"sampled"`) {
+				t.Fatalf("port loss changed API coverage or lost readiness:\n%s", b.SummaryMarkdown)
+			}
+		})
+	}
+
+	t.Run("full pages without continuation still have complete API coverage", func(t *testing.T) {
+		objects := []runtime.Object{baseSvc}
+		for i := range 30 {
+			p, s := healthyPod.DeepCopy(), healthySlice.DeepCopy()
+			p.Name, s.Name = fmt.Sprintf("orders-%02d", i), fmt.Sprintf("orders-es-%02d", i)
+			p.UID, s.UID = types.UID(p.Name), types.UID(s.Name)
+			s.Endpoints[0].Addresses[0] = fmt.Sprintf("10.0.0.%d", i+1)
+			objects = append(objects, p, s)
+		}
+		inv := NewWithClient(fake.NewClientset(objects...), "test", "apps").CollectInvestigation(context.Background(), resourceRef("services", baseSvc.ObjectMeta), "", nil)
+		analysis := findObservation(t, inv, "Service routing analysis")
+		for _, kind := range []string{"pods", "endpointslices"} {
+			if coverage, _ := core.JSONPointerValue(analysis.Payload, "/"+kind+"_coverage"); coverage != "complete" || inv.Outcome.Status != core.StatusCompleted {
+				t.Fatalf("full page without continuation: %s=%v, outcome=%+v", kind, coverage, inv.Outcome)
+			}
+		}
+	})
+
 	t.Run("complete empty emits supported zeros with complete coverage", func(t *testing.T) {
 		api := fake.NewClientset(baseSvc)
 		inv := NewWithClient(api, "test", "apps").CollectInvestigation(context.Background(), core.ResourceRef{Kind: "services", Namespace: "apps", Name: "orders", UID: "svc-1"}, "", nil)
@@ -212,6 +349,9 @@ func TestR02ServiceCoverageAndUnreadableSources(t *testing.T) {
 		_ = json.Unmarshal([]byte(analysis.Payload), &payload)
 		if payload["pods_coverage"] != "sampled" {
 			t.Fatalf("continued pod list expected pods_coverage=sampled, got %+v", payload)
+		}
+		if inv.Outcome == nil || inv.Outcome.Status != core.StatusPartial || len(inv.Outcome.Gaps) == 0 {
+			t.Fatalf("continued pod list missing a coverage gap: %+v", inv.Outcome)
 		}
 		md := bundle.RenderMarkdown(b, false)
 		if !strings.Contains(strings.ToLower(md), "sample") {
@@ -404,6 +544,9 @@ func TestR09NamespaceFindingsAndServiceTruncation(t *testing.T) {
 		if payload["fetched_count"] != float64(21) || payload["retained_count"] != float64(20) || payload["omitted_count"] != float64(1) || payload["truncated"] != true {
 			t.Fatalf("21 services must track fetched=21, retained=20, omitted=1, truncated=true: %+v", payload)
 		}
+		if inv.Outcome == nil || !inv.Outcome.Usable || inv.Outcome.Status != core.StatusPartial || !strings.Contains(strings.Join(inv.Outcome.Gaps, " "), "Namespace Services") {
+			t.Fatalf("missing typed gap for the omitted service: %+v", inv.Outcome)
+		}
 		assertAllRenderedCitationsResolve(t, b.Investigation, md)
 	})
 
@@ -411,6 +554,9 @@ func TestR09NamespaceFindingsAndServiceTruncation(t *testing.T) {
 		// Exactly 20 without continuation -> truncated=false, omitted=0
 		inv20 := NewWithClient(fake.NewClientset(makeServices(20)...), "test", "apps").CollectInvestigation(context.Background(), core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}, "", nil)
 		svc20 := findObservation(t, inv20, "Namespace Services")
+		if inv20.Outcome == nil || inv20.Outcome.Status != core.StatusCompleted || len(inv20.Outcome.Gaps) > 0 {
+			t.Fatalf("all 20 Services retained: %+v", inv20.Outcome)
+		}
 		var p20 map[string]any
 		_ = json.Unmarshal([]byte(svc20.Payload), &p20)
 		if p20["fetched_count"] != float64(20) || p20["retained_count"] != float64(20) || p20["omitted_count"] != float64(0) || p20["truncated"] != false {

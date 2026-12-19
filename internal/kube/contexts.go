@@ -27,6 +27,8 @@ type ScopeOptions struct {
 
 func loadConfig(path string) (*clientcmdapi.Config, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	// Load otherwise copies legacy home configs, even for an explicit path.
+	rules.MigrationRules = nil
 	if path != "" {
 		rules.ExplicitPath = path
 	}

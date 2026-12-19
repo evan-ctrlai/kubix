@@ -62,8 +62,8 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 	if podList == nil {
 		c.add(podObs)
 	} else {
-		pods := make([]core.Resource, 0, len(podList.Items))
-		for i := range podList.Items {
+		pods := make([]core.Resource, 0, min(len(podList.Items), 30))
+		for i := range min(len(podList.Items), 30) {
 			item := &podList.Items[i]
 			if item.Spec.NodeName != node.Name || item.Status.Phase == corev1.PodRunning || item.Status.Phase == corev1.PodSucceeded {
 				continue
@@ -71,14 +71,12 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 			r, st := podResourceWithStats(item)
 			c.addRedactStats(st)
 			pods = append(pods, r)
+		}
+		podObs.ResourceVersion = podList.ResourceVersion
+		more := podList.Continue != "" || len(podList.Items) > 30
+		for _, r := range c.page(&podObs, "pods", pods, len(pods), more, map[string]any{"count": len(pods)}) {
 			c.addResource(r)
 		}
-		truncated := podList.Continue != "" || len(podList.Items) >= 30
-		podObs.State, podObs.ResourceVersion = "sampled", podList.ResourceVersion
-		if truncated {
-			c.limit("Non-Running Pods sample on Node was bounded; additional pods may exist")
-		}
-		podObs.Payload = c.json(map[string]any{"pods": pods, "count": len(pods), "truncated": truncated}, &podObs)
 		c.add(podObs)
 	}
 

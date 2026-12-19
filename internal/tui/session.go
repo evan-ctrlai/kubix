@@ -44,10 +44,20 @@ type SessionScope struct {
 
 // DisplayNamespace returns the operator-facing label for this scope.
 func (s SessionScope) DisplayNamespace() string {
-	if s.Mode == ScopeAllNamespaces || s.Namespace == "" {
+	if s.Mode == ScopeAllNamespaces {
 		return "all namespaces"
 	}
 	return s.Namespace
+}
+
+func (s SessionScope) matches(b core.Backend) bool {
+	if s.Context == "" || b.ContextName() != s.Context || b.Namespace() != s.Namespace {
+		return false
+	}
+	if s.Mode == ScopeAllNamespaces {
+		return s.Namespace == ""
+	}
+	return s.Namespace != "" && (s.Mode == ScopeContextDefault || s.Mode == ScopeExplicitNamespace)
 }
 
 // ContextChoice is a configured context and its effective namespace scope.
@@ -59,14 +69,10 @@ type ContextChoice struct {
 
 // EffectiveScope returns the scope represented by this context entry.
 func (c ContextChoice) EffectiveScope() SessionScope {
-	switch c.Mode {
-	case ScopeAllNamespaces:
-		return SessionScope{Context: c.Name, Mode: ScopeAllNamespaces}
-	case ScopeExplicitNamespace:
-		return SessionScope{Context: c.Name, Mode: ScopeExplicitNamespace, Namespace: c.Namespace}
-	default:
-		return SessionScope{Context: c.Name, Mode: ScopeContextDefault, Namespace: c.Namespace}
+	if c.Mode == ScopeAllNamespaces {
+		c.Namespace = ""
 	}
+	return SessionScope{Context: c.Name, Mode: c.Mode, Namespace: c.Namespace}
 }
 
 // Session couples the backend and investigator for exactly one context.
@@ -81,32 +87,13 @@ type sessionResultMsg struct {
 	err        error
 }
 
-// ConfigureContexts enables in-memory context selection without kubeconfig writes.
+// ConfigureContexts enables both pickers. With no discovered contexts the
+// operator can still change namespaces within the active context.
 func (m *Model) ConfigureContexts(choices []ContextChoice, open SessionOpener) {
 	m.contexts = append([]ContextChoice(nil), choices...)
-	m.contextScopes = make(map[string]SessionScope, len(choices))
 	m.openSession = open
 }
 
-func (m *Model) effectiveChoiceScope(c ContextChoice) SessionScope {
-	if m.contextScopes != nil {
-		if remembered, ok := m.contextScopes[c.Name]; ok {
-			return remembered
-		}
-	}
-	return c.EffectiveScope()
-}
-
-func syncScopeWithBackend(actualCtx, actualNS string, requested SessionScope) SessionScope {
-	if actualNS == "" {
-		return SessionScope{Context: actualCtx, Mode: ScopeAllNamespaces}
-	}
-	mode := ScopeExplicitNamespace
-	if requested.Mode == ScopeContextDefault {
-		mode = ScopeContextDefault
-	}
-	return SessionScope{Context: actualCtx, Mode: mode, Namespace: actualNS}
-}
 func (m *Model) showContexts() {
 	if m.openSession == nil || len(m.contexts) == 0 {
 		m.activity = "Context switching unavailable in this session"
@@ -126,19 +113,10 @@ func (m *Model) showContexts() {
 }
 func (m *Model) contextKey(key string) tea.Cmd {
 	if key == "esc" {
-		m.contextMenu = false
 		if m.switching {
-			m.switchGeneration++
-			m.switchCancel()
-			m.switchCancel = nil
-			m.switching = false
-			m.pendingNamespaceSwitch = false
-			m.pendingSwitchIndex = -1
-			m.pendingSwitchScope = SessionScope{}
-			m.restoreSession()
-			m.activity = "Context switch cancelled; previous context retained"
-			return m.refresh()
+			return m.finishSwitch(sessionResultMsg{generation: m.switchGeneration, err: context.Canceled})
 		}
+		m.contextMenu = false
 		return nil
 	}
 	if m.switching {
@@ -150,7 +128,7 @@ func (m *Model) contextKey(key string) tea.Cmd {
 	case "down", "j":
 		m.contextChoice = (m.contextChoice + 1) % len(m.contexts)
 	case "enter":
-		return m.beginSwitch()
+		return m.beginSwitch(m.contexts[m.contextChoice].EffectiveScope())
 	}
 	return nil
 }
@@ -190,7 +168,7 @@ func (m *Model) contextMouse(msg tea.MouseMsg) tea.Cmd {
 			idx := start + row/2
 			if idx >= start && idx < end {
 				m.contextChoice = idx
-				return m.beginSwitch()
+				return m.beginSwitch(m.contexts[idx].EffectiveScope())
 			}
 		}
 	}
@@ -276,22 +254,23 @@ func (m *Model) clearSessionView() {
 	m.renderConversation(false)
 	m.conversation.GotoTop()
 }
-func (m *Model) beginSwitch() tea.Cmd {
-	idx := m.contextChoice
-	choice := m.contexts[idx]
-	scope := m.effectiveChoiceScope(choice)
+func (m *Model) beginSwitch(scope SessionScope) tea.Cmd {
 	m.pendingRestore = m.snapshotSession()
 	m.clearSessionView()
 	m.switching = true
-	m.pendingNamespaceSwitch = false
-	m.pendingSwitchIndex = idx
 	m.pendingSwitchScope = scope
 	m.switchGeneration++
 	ctx, cancel := context.WithCancel(m.rootCtx)
 	m.switchCancel = cancel
 	generation, open := m.switchGeneration, m.openSession
-	m.activity = "Opening context " + oneLine(choice.Name, 100) + "; previous context inactive"
-	m.listNotice = "Context switch in progress"
+	if m.namespaceMenu {
+		m.namespaceInput.Blur()
+		m.activity = "Switching namespace to " + oneLine(scope.DisplayNamespace(), 100) + "; previous scope inactive"
+		m.listNotice = "Namespace switch in progress"
+	} else {
+		m.activity = "Opening context " + oneLine(scope.Context, 100) + "; previous context inactive"
+		m.listNotice = "Context switch in progress"
+	}
 	return func() (msg tea.Msg) {
 		defer func() {
 			if recover() != nil {
@@ -314,25 +293,29 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	if !m.switching || msg.generation != m.switchGeneration {
 		return nil
 	}
-	isNamespace := m.pendingNamespaceSwitch
-	pendingIdx := m.pendingSwitchIndex
-	pendingScope := m.pendingSwitchScope
+	isNamespace := m.namespaceMenu
+	scope := m.pendingSwitchScope
 	m.switching = false
-	m.pendingNamespaceSwitch = false
-	m.pendingSwitchIndex = -1
 	m.pendingSwitchScope = SessionScope{}
 	m.contextMenu = false
 	m.namespaceMenu = false
 	m.namespaceInput.Blur()
-	if msg.err != nil || msg.session.Backend == nil || msg.session.Investigator == nil {
+	// Never adopt a different scope and then refresh it. Until this check
+	// passes, only the previous backend is allowed to issue a LIST.
+	var failure string
+	switch {
+	case msg.err == context.Canceled:
+		failure = "Switch cancelled. Previous scope retained."
+	case msg.err != nil || msg.session.Investigator == nil || msg.session.Backend == nil:
+		failure = "Switch failed. Previous scope retained. Check configuration and access."
+	case !scope.matches(msg.session.Backend):
+		failure = "Opened scope differed from the selection. Previous scope retained."
+	}
+	if failure != "" {
 		m.switchCancel()
 		m.switchCancel = nil
 		m.restoreSession()
-		if isNamespace {
-			m.activity = "Namespace switch failed; previous scope retained (check configuration and access)"
-		} else {
-			m.activity = "Context switch failed; previous context retained (check configuration and access)"
-		}
+		m.activity = failure
 		return m.refresh()
 	}
 	m.pendingRestore = nil
@@ -344,49 +327,16 @@ func (m *Model) finishSwitch(msg sessionResultMsg) tea.Cmd {
 	m.backend = msg.session.Backend
 	m.investigator = msg.session.Investigator
 
-	actualCtx := m.backend.ContextName()
-	actualNS := m.backend.Namespace()
-	synced := syncScopeWithBackend(actualCtx, actualNS, pendingScope)
-	if m.contextScopes == nil {
-		m.contextScopes = make(map[string]SessionScope)
-	}
-	if actualCtx != "" {
-		m.contextScopes[actualCtx] = synced
-	}
-	if pendingScope.Context != "" && pendingScope.Context != actualCtx {
-		m.contextScopes[pendingScope.Context] = SessionScope{
-			Context:   pendingScope.Context,
-			Mode:      synced.Mode,
-			Namespace: synced.Namespace,
+	for i := range m.contexts {
+		c := &m.contexts[i]
+		c.Current = c.Name == scope.Context
+		if c.Current {
+			c.Namespace, c.Mode = scope.Namespace, scope.Mode
 		}
 	}
-
 	if isNamespace {
-		matched := false
-		for i := range m.contexts {
-			if m.contexts[i].Name == actualCtx || (pendingScope.Context != "" && m.contexts[i].Name == pendingScope.Context) {
-				m.contexts[i].Namespace = synced.Namespace
-				m.contexts[i].Mode = synced.Mode
-				matched = true
-			}
-		}
-		if !matched {
-			for i := range m.contexts {
-				if m.contexts[i].Current {
-					m.contexts[i].Namespace = synced.Namespace
-					m.contexts[i].Mode = synced.Mode
-				}
-			}
-		}
 		m.activity = "Namespace switched; previous conversation and evidence cleared"
 	} else {
-		for i := range m.contexts {
-			m.contexts[i].Current = i == pendingIdx
-			if i == pendingIdx {
-				m.contexts[i].Namespace = synced.Namespace
-				m.contexts[i].Mode = synced.Mode
-			}
-		}
 		m.activity = "Context switched; previous conversation and evidence cleared"
 	}
 	return m.refresh()
@@ -404,8 +354,7 @@ func (m *Model) contextMenuView() string {
 	start, end := m.contextWindow()
 	for i := start; i < end; i++ {
 		c := m.contexts[i]
-		scope := m.effectiveChoiceScope(c)
-		nsDisplay := scope.DisplayNamespace()
+		nsDisplay := c.EffectiveScope().DisplayNamespace()
 		prefix := "  "
 		nameStyle := lipgloss.NewStyle().Foreground(textColor)
 		nsStyle := mutedStyle

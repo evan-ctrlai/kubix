@@ -11,11 +11,6 @@ import (
 	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
-// NamespaceSessionOpener constructs an independent session for the current
-// context with a new namespace scope. Empty namespace with allNamespaces=true
-// explicitly expands scope across all namespaces.
-type NamespaceSessionOpener func(ctx context.Context, contextName, namespace string, allNamespaces bool) (Session, error)
-
 type namespaceListMsg struct {
 	generation uint64
 	names      []string
@@ -30,11 +25,6 @@ type namespaceEntry struct {
 	custom        bool
 }
 
-// ConfigureNamespaces enables in-memory namespace switching without kubeconfig writes.
-func (m *Model) ConfigureNamespaces(open NamespaceSessionOpener) {
-	m.openNamespace = open
-}
-
 func newNamespaceInput() textinput.Model {
 	in := textinput.New()
 	in.Placeholder = "Filter or type a namespace…"
@@ -44,7 +34,7 @@ func newNamespaceInput() textinput.Model {
 }
 
 func (m *Model) showNamespaces() tea.Cmd {
-	if m.openNamespace == nil {
+	if m.openSession == nil {
 		m.activity = "Namespace switching unavailable in this session"
 		return nil
 	}
@@ -162,18 +152,7 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 	if key == "esc" {
 		if m.switching {
-			m.namespaceMenu = false
-			m.namespaceInput.Blur()
-			m.switchGeneration++
-			m.switchCancel()
-			m.switchCancel = nil
-			m.switching = false
-			m.pendingNamespaceSwitch = false
-			m.pendingSwitchIndex = -1
-			m.pendingSwitchScope = SessionScope{}
-			m.restoreSession()
-			m.activity = "Namespace switch cancelled; previous scope retained"
-			return m.refresh()
+			return m.finishSwitch(sessionResultMsg{generation: m.switchGeneration, err: context.Canceled})
 		}
 		return m.closeNamespaceMenu()
 	}
@@ -201,7 +180,11 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 			m.namespaceNotice = "Invalid namespace: use lowercase letters, digits, and '-' (1–63 chars)"
 			return nil
 		}
-		return m.beginNamespaceSwitch(choice.namespace, choice.allNamespaces)
+		scope := SessionScope{Context: m.backend.ContextName(), Mode: ScopeExplicitNamespace, Namespace: choice.namespace}
+		if choice.allNamespaces {
+			scope.Mode = ScopeAllNamespaces
+		}
+		return m.beginSwitch(scope)
 	}
 	prev := m.namespaceInput.Value()
 	var cmd tea.Cmd
@@ -213,49 +196,6 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	}
 	return cmd
-}
-
-func (m *Model) beginNamespaceSwitch(namespace string, allNamespaces bool) tea.Cmd {
-	contextName := m.backend.ContextName()
-	reqScope := SessionScope{Context: contextName, Mode: ScopeExplicitNamespace, Namespace: namespace}
-	if allNamespaces {
-		reqScope = SessionScope{Context: contextName, Mode: ScopeAllNamespaces}
-	}
-	m.pendingRestore = m.snapshotSession()
-	m.clearSessionView()
-	m.namespaceMenu = true
-	m.namespaceInput.Blur()
-	m.switching = true
-	m.pendingNamespaceSwitch = true
-	m.pendingSwitchIndex = -1
-	m.pendingSwitchScope = reqScope
-	m.switchGeneration++
-	ctx, cancel := context.WithCancel(m.rootCtx)
-	m.switchCancel = cancel
-	generation, open := m.switchGeneration, m.openNamespace
-	scopeLabel := namespace
-	if allNamespaces {
-		scopeLabel = "all namespaces"
-	}
-	m.activity = "Switching namespace to " + oneLine(scopeLabel, 100) + "; previous scope inactive"
-	m.listNotice = "Namespace switch in progress"
-	return func() (msg tea.Msg) {
-		defer func() {
-			if recover() != nil {
-				msg = sessionResultMsg{generation: generation, err: fmt.Errorf("namespace initialization failed")}
-			}
-		}()
-		session, err := open(ctx, contextName, namespace, allNamespaces)
-		if session.Investigator != nil {
-			go func() {
-				<-ctx.Done()
-				if closer, ok := session.Investigator.(interface{ Close() }); ok {
-					closer.Close()
-				}
-			}()
-		}
-		return sessionResultMsg{generation, session, err}
-	}
 }
 
 func (m *Model) namespaceMenuView() string {

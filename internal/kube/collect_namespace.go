@@ -42,23 +42,24 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		type rankedPod struct {
 			pod      *corev1.Pod
 			severity int
-			restarts int32
+			restarts int64
 		}
 		unhealthyRaw := make([]rankedPod, 0, min(len(podList.Items), 32))
 		healthyCount := 0
-		for i := range podList.Items {
+		for i := range min(len(podList.Items), 100) {
 			item := &podList.Items[i]
 			if scope != "" && item.Namespace != scope {
 				continue
 			}
-			if isPodHealthy(item) {
+			containers := inspectPodContainers(item)
+			if containers.healthy(item) {
 				healthyCount++
 				continue
 			}
 			unhealthyRaw = append(unhealthyRaw, rankedPod{
 				pod:      item,
 				severity: podSeverity(item),
-				restarts: podTotalRestarts(item),
+				restarts: containers.Restarts,
 			})
 		}
 		sort.SliceStable(unhealthyRaw, func(i, j int) bool {
@@ -76,25 +77,18 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			r, st := podResourceWithStats(unhealthyRaw[i].pod)
 			c.addRedactStats(st)
 			unhealthy = append(unhealthy, r)
-			c.addResource(r)
 		}
-		fetchedCount := healthyCount + len(unhealthyRaw)
-		omittedCount := len(unhealthyRaw) - capped
-		truncated := podList.Continue != "" || len(podList.Items) >= 100 || omittedCount > 0
-		podObs.State, podObs.ResourceVersion = "sampled", podList.ResourceVersion
-		if truncated {
-			c.limit("Namespace Pods sample was bounded (up to 100 fetched, top 20 unhealthy retained); additional pods may exist")
-		}
-		podObs.Payload = c.json(map[string]any{
-			"total_sampled":   len(podList.Items),
-			"fetched_count":   fetchedCount,
-			"retained_count":  len(unhealthy),
-			"omitted_count":   omittedCount,
+		podObs.ResourceVersion = podList.ResourceVersion
+		more := podList.Continue != "" || len(podList.Items) > 100
+		retained := c.page(&podObs, "unhealthy_pods", unhealthy, len(unhealthyRaw), more, map[string]any{
+			"total_sampled":   min(len(podList.Items), 100),
+			"fetched_count":   healthyCount + len(unhealthyRaw),
 			"healthy_count":   healthyCount,
 			"unhealthy_count": len(unhealthyRaw),
-			"unhealthy_pods":  unhealthy,
-			"truncated":       truncated,
-		}, &podObs)
+		})
+		for _, r := range retained {
+			c.addResource(r)
+		}
 		c.add(podObs)
 	}
 
@@ -112,7 +106,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		}
 		unhealthyDeps := make([]rankedDep, 0, min(len(depList.Items), 20))
 		availableCount := 0
-		for i := range depList.Items {
+		for i := range min(len(depList.Items), 100) {
 			item := &depList.Items[i]
 			if scope != "" && item.Namespace != scope {
 				continue
@@ -139,25 +133,18 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			r, st := deploymentResourceWithStats(unhealthyDeps[i].dep)
 			c.addRedactStats(st)
 			degraded = append(degraded, r)
+		}
+		depObs.ResourceVersion = depList.ResourceVersion
+		more := depList.Continue != "" || len(depList.Items) > 100
+		retained := c.page(&depObs, "degraded_deployments", degraded, len(unhealthyDeps), more, map[string]any{
+			"total_sampled":   min(len(depList.Items), 100),
+			"fetched_count":   availableCount + len(unhealthyDeps),
+			"available_count": availableCount,
+			"degraded_count":  len(unhealthyDeps),
+		})
+		for _, r := range retained {
 			c.addResource(r)
 		}
-		fetchedCount := availableCount + len(unhealthyDeps)
-		omittedCount := len(unhealthyDeps) - capped
-		truncated := depList.Continue != "" || len(depList.Items) >= 100 || omittedCount > 0
-		depObs.State, depObs.ResourceVersion = "sampled", depList.ResourceVersion
-		if truncated {
-			c.limit("Namespace Deployments sample was bounded; additional deployments may exist")
-		}
-		depObs.Payload = c.json(map[string]any{
-			"total_sampled":        len(depList.Items),
-			"fetched_count":        fetchedCount,
-			"retained_count":       len(degraded),
-			"omitted_count":        omittedCount,
-			"available_count":      availableCount,
-			"degraded_count":       len(unhealthyDeps),
-			"degraded_deployments": degraded,
-			"truncated":            truncated,
-		}, &depObs)
 		c.add(depObs)
 	}
 
@@ -172,7 +159,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		const maxRetainedServices = 20
 		fetched := 0
 		services := make([]core.Resource, 0, min(len(svcList.Items), maxRetainedServices))
-		for i := range svcList.Items {
+		for i := range min(len(svcList.Items), 50) {
 			item := &svcList.Items[i]
 			if scope != "" && item.Namespace != scope {
 				continue
@@ -184,35 +171,12 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				services = append(services, r)
 			}
 		}
-		retained := len(services)
-		omitted := fetched - retained
-		hasMorePages := svcList.Continue != ""
-		truncated := hasMorePages || omitted > 0 || len(svcList.Items) >= 50
-		svcObs.State, svcObs.ResourceVersion = "sampled", svcList.ResourceVersion
-		if truncated {
-			switch {
-			case omitted > 0 && hasMorePages:
-				note := fmt.Sprintf("Namespace Services sample was truncated: retained %d of %d fetched (%d omitted by the %d-Service cap, plus additional API pages)", retained, fetched, omitted, maxRetainedServices)
-				svcObs.Notes = append(svcObs.Notes, note)
-				c.limit(note)
-			case omitted > 0:
-				note := fmt.Sprintf("Namespace Services sample was truncated: retained %d of %d fetched (%d omitted by the %d-Service cap)", retained, fetched, omitted, maxRetainedServices)
-				svcObs.Notes = append(svcObs.Notes, note)
-				c.limit(note)
-			default:
-				note := "Namespace Services sample was truncated; additional Services exist beyond this page"
-				svcObs.Notes = append(svcObs.Notes, note)
-				c.limit(note)
-			}
-		}
-		svcObs.Payload = c.json(map[string]any{
-			"total_sampled":  fetched,
-			"fetched_count":  fetched,
-			"retained_count": retained,
-			"omitted_count":  omitted,
-			"services":       services,
-			"truncated":      truncated,
-		}, &svcObs)
+		svcObs.ResourceVersion = svcList.ResourceVersion
+		more := svcList.Continue != "" || len(svcList.Items) > 50
+		c.page(&svcObs, "services", services, fetched, more, map[string]any{
+			"total_sampled": fetched,
+			"fetched_count": fetched,
+		})
 		c.add(svcObs)
 	}
 
@@ -229,8 +193,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			ev *corev1.Event
 			ts time.Time
 		}
-		rawEvents := make([]timedEvent, 0, len(evList.Items))
-		for i := range evList.Items {
+		rawEvents := make([]timedEvent, 0, min(len(evList.Items), 50))
+		for i := range min(len(evList.Items), 50) {
 			event := &evList.Items[i]
 			if scope != "" && event.Namespace != scope {
 				continue
@@ -253,12 +217,11 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				events = append(events, r)
 			}
 		}
-		truncated := evList.Continue != "" || len(rawEvents) > capped
-		evObs.State, evObs.ResourceVersion = "sampled", evList.ResourceVersion
-		if truncated {
-			c.limit("Namespace Warning events page was bounded; additional events may exist")
-		}
-		evObs.Payload = c.json(map[string]any{"events": events, "matched_count": len(events), "truncated": truncated}, &evObs)
+		evObs.ResourceVersion = evList.ResourceVersion
+		more := evList.Continue != "" || len(evList.Items) > 50
+		c.page(&evObs, "events", events, len(rawEvents), more, map[string]any{
+			"matched_count": len(rawEvents), "warning_count": len(rawEvents),
+		})
 		c.add(evObs)
 	}
 
@@ -307,17 +270,6 @@ func podSeverity(pod *corev1.Pod) int {
 		return 3
 	}
 	return 2
-}
-
-func podTotalRestarts(pod *corev1.Pod) int32 {
-	var total int32
-	for _, cs := range pod.Status.ContainerStatuses {
-		total += cs.RestartCount
-	}
-	for _, cs := range pod.Status.InitContainerStatuses {
-		total += cs.RestartCount
-	}
-	return total
 }
 
 func eventTime(ev *corev1.Event) time.Time {

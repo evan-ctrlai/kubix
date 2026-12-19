@@ -70,8 +70,8 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 			rs  *appsv1.ReplicaSet
 			rev int
 		}
-		owned := make([]rankedRS, 0, len(rsList.Items))
-		for i := range rsList.Items {
+		owned := make([]rankedRS, 0, min(len(rsList.Items), 50))
+		for i := range min(len(rsList.Items), 50) {
 			item := &rsList.Items[i]
 			if isOwnedByUID(item.ObjectMeta, dep.UID) && item.Namespace == namespace {
 				rev, _ := strconv.Atoi(item.Annotations["deployment.kubernetes.io/revision"])
@@ -89,17 +89,15 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 			r, st := replicaSetResourceWithStats(owned[i].rs)
 			c.addRedactStats(st)
 			rsResources = append(rsResources, r)
-			c.addResource(r)
 		}
 		if len(owned) > 0 {
 			newestRS = owned[0].rs
 		}
-		truncated := rsList.Continue != "" || len(owned) > 10
-		rsObs.State, rsObs.ResourceVersion = "sampled", rsList.ResourceVersion
-		if truncated {
-			c.limit("Owned ReplicaSets sample was bounded; older revisions may be omitted")
+		rsObs.ResourceVersion = rsList.ResourceVersion
+		more := rsList.Continue != "" || len(rsList.Items) > 50
+		for _, r := range c.page(&rsObs, "replicasets", rsResources, len(owned), more, map[string]any{"matched_count": len(owned)}) {
+			c.addResource(r)
 		}
-		rsObs.Payload = c.json(map[string]any{"replicasets": rsResources, "matched_count": len(owned), "truncated": truncated}, &rsObs)
 		c.add(rsObs)
 	}
 
@@ -319,49 +317,37 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		c.add(obs)
 		return
 	}
-	owned := make([]*corev1.Pod, 0, len(podList.Items))
-	unhealthy := make([]*corev1.Pod, 0, min(len(podList.Items), 16))
-	for i := range podList.Items {
+	var healthy, unhealthy []*corev1.Pod
+	for i := range min(len(podList.Items), 50) {
 		item := &podList.Items[i]
 		if !isOwnedByUID(item.ObjectMeta, ownerUID) || item.Namespace != namespace {
 			continue
 		}
-		owned = append(owned, item)
-		if !isPodHealthy(item) {
+		if isPodHealthy(item) {
+			healthy = append(healthy, item)
+		} else {
 			unhealthy = append(unhealthy, item)
 		}
 	}
-	// Prioritize unhealthy Pods first, then newest Pods.
 	sort.SliceStable(unhealthy, func(i, j int) bool {
 		return unhealthy[i].CreationTimestamp.After(unhealthy[j].CreationTimestamp.Time)
 	})
+	owned := append(unhealthy, healthy...)
 	sample := make([]core.Resource, 0, min(len(owned), 10))
-	for i := 0; i < min(len(unhealthy), 10); i++ {
-		r, st := podResourceWithStats(unhealthy[i])
+	for _, pod := range owned[:min(len(owned), 10)] {
+		r, st := podResourceWithStats(pod)
 		c.addRedactStats(st)
 		sample = append(sample, r)
-		c.addResource(r)
 	}
-	for i := 0; i < len(owned) && len(sample) < 10; i++ {
-		if !isPodHealthy(owned[i]) {
-			continue
-		}
-		r, st := podResourceWithStats(owned[i])
-		c.addRedactStats(st)
-		sample = append(sample, r)
-		c.addResource(r)
-	}
-	truncated := podList.Continue != "" || len(owned) > 10
-	obs.State, obs.ResourceVersion = "sampled", podList.ResourceVersion
-	if truncated {
-		c.limit(title + " sample was bounded; additional pods may exist")
-	}
-	obs.Payload = c.json(map[string]any{
-		"pods":            sample,
+	obs.ResourceVersion = podList.ResourceVersion
+	more := podList.Continue != "" || len(podList.Items) > 50
+	retained := c.page(&obs, "pods", sample, len(owned), more, map[string]any{
 		"owned_count":     len(owned),
 		"unhealthy_count": len(unhealthy),
-		"truncated":       truncated,
-	}, &obs)
+	})
+	for _, r := range retained {
+		c.addResource(r)
+	}
 	c.add(obs)
 
 	// Capture events for up to maxDetailed failing/unready Pods within budget.
@@ -472,21 +458,13 @@ func podConditionTrue(conditions []corev1.PodCondition, condType corev1.PodCondi
 }
 
 func isPodHealthy(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
+	return pod != nil && inspectPodContainers(pod).healthy(pod)
+}
+
+func (containers podContainers) healthy(pod *corev1.Pod) bool {
 	if pod.Status.Phase == corev1.PodSucceeded {
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.RestartCount > 0 || (cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0) {
-				return false
-			}
-		}
-		for _, cs := range pod.Status.InitContainerStatuses {
-			if cs.RestartCount > 0 || (cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0) {
-				return false
-			}
-		}
-		return true
+		// Completed containers need not be Ready, but their status must be known.
+		return containers.ZeroRestarts() && !containers.failedExit
 	}
 	if pod.Status.Phase != corev1.PodRunning || len(pod.Spec.Containers) == 0 {
 		return false
@@ -499,30 +477,7 @@ func isPodHealthy(pod *corev1.Pod) bool {
 			return false
 		}
 	}
-	regularStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
-	for _, cs := range pod.Status.ContainerStatuses {
-		regularStatuses[cs.Name] = cs
-	}
-	for _, c := range pod.Spec.Containers {
-		cs, ok := regularStatuses[c.Name]
-		if !ok || !cs.Ready || cs.RestartCount > 0 {
-			return false
-		}
-	}
-	initStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
-	for _, cs := range pod.Status.InitContainerStatuses {
-		initStatuses[cs.Name] = cs
-	}
-	for _, c := range pod.Spec.InitContainers {
-		cs, ok := initStatuses[c.Name]
-		if !ok || cs.RestartCount > 0 {
-			return false
-		}
-		if !cs.Ready && (cs.State.Terminated == nil || cs.State.Terminated.ExitCode != 0) {
-			return false
-		}
-	}
-	return true
+	return containers.AllReady() && containers.ZeroRestarts()
 }
 
 func equalitySelectorString(sel map[string]string) string {

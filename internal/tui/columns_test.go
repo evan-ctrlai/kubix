@@ -1,11 +1,67 @@
 package tui
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/kube"
 )
+
+func TestPodColumnsUseAllReportedStatuses(t *testing.T) {
+	m, _, _ := testModel(t)
+	m.resize(140, 44)
+	for _, tc := range []struct {
+		regular, init   int
+		last            string
+		ready, restarts string
+	}{
+		{21, 0, "restart", "20/21", "3"},
+		{21, 0, "missing", "20/20*", "0+"},
+		{21, 0, "ready", "21/21", "0"},
+		{20, 11, "restart", "20/20", "3"},
+		{20, 11, "missing", "20/20", "0+"},
+		{20, 11, "ready", "20/20", "0"},
+	} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "demo", UID: "pod-1"}}
+		for i := range tc.regular + tc.init {
+			name := fmt.Sprintf("app-%d", i)
+			specs, statuses := &pod.Spec.Containers, &pod.Status.ContainerStatuses
+			if i >= tc.regular {
+				specs, statuses = &pod.Spec.InitContainers, &pod.Status.InitContainerStatuses
+			}
+			*specs = append(*specs, corev1.Container{Name: name})
+			state := corev1.ContainerStatus{Name: name, Ready: true}
+			if i == tc.regular+tc.init-1 {
+				switch tc.last {
+				case "missing":
+					continue
+				case "restart":
+					state.Ready, state.RestartCount = false, 3
+				}
+			}
+			*statuses = append(*statuses, state)
+		}
+		b := kube.NewWithClient(fake.NewClientset(pod), "test", "demo")
+		result := b.ListResources(context.Background(), "pods", "demo", "", 1)
+		if len(result.Resources) != 1 {
+			t.Fatal(result.Errors)
+		}
+		m.setResources(result.Resources)
+		table := strings.Join(strings.Fields(ansi.Strip(m.resourceTable())), " ")
+		if !strings.Contains(table, "app "+tc.ready+" "+tc.restarts+" ") {
+			t.Errorf("expected %+v, got %s", tc, table)
+		}
+	}
+}
 
 func TestOperatorColumnFormatting(t *testing.T) {
 	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)

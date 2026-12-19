@@ -17,7 +17,7 @@
     "controls_stripped": 0,
     "truncations": 0
   },
-  "summary_markdown": "**Deployment investigation · payments-api**\n\n**Captured observations**\n- At capture, Deployment `payments-api` was **Progressing** (Ready 2/2 | updated 1). [E8] [E9]\n- Sampled child Pod `payments-api-rev4-surge1` was **ImagePullBackOff** (Ready 0/1 | restarts 0 | node worker-02). [E21] [E22] (1 unhealthy/restarting sampled child Pod(s) [E20])\n- A related event reports: ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1. [E18]\n- A related event reports: SuccessfulCreate: Created pod: payments-api-rev4-surge1. [E19]\n- A related event reports: Failed: Failed to pull image \"registry.example.internal/payments:v4.2.0\": manifest unknown. [E23]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state and bounded ReplicaSet, Pod, and Event pages are collected\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
+  "summary_markdown": "**Deployment investigation · payments-api**\n\n**Captured observations**\n- At capture, Deployment `payments-api` was **Progressing** (Ready 2/2 | updated 1). [E8] [E9]\n- Sampled child Pod `payments-api-rev4-surge1` was **ImagePullBackOff** (Ready 0/1 | restarts 0 | node worker-02). [E23] [E24] (1 unhealthy/restarting sampled child Pod(s) [E22])\n- A related event reports: ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1. [E19]\n- A related event reports: SuccessfulCreate: Created pod: payments-api-rev4-surge1. [E21]\n- A related event reports: Failed: Failed to pull image \"registry.example.internal/payments:v4.2.0\": manifest unknown. [E26]\n\n**Gaps and limits**\n- Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.\n- Collection is sequential, not an atomic cluster snapshot; capture times and resource versions describe each read\n- Only current sanitized workload state and bounded ReplicaSet, Pod, and Event pages are collected\n\n**Next checks**\n- Compare the cited states, events, and errors with the intended workload configuration. Configuration and Secret values were not inspected.\n- Resolve unavailable reads or sampling gaps before deciding on a cause.\n\nThis capture does not establish a root cause. No changes were executed.",
   "investigation": {
     "id": "deployment-golden-stalled-rollout",
     "kind": "deployment",
@@ -179,6 +179,15 @@
         "summary": "Ready 0/1 | restarts 0 | node worker-02",
         "details": {
           "conditions": [],
+          "container_status": {
+            "expected": 1,
+            "init_ready_or_completed": 0,
+            "regular_expected": 1,
+            "regular_ready": 0,
+            "regular_reported": 1,
+            "reported": 1,
+            "restarts": 0
+          },
           "containers": [
             {
               "has_liveness_probe": false,
@@ -262,7 +271,7 @@
         "state": "sampled",
         "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-dep-payments limit=30",
         "format": "json",
-        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-dep-scale\",\"uid\":\"uid-ev-dep-1\"},\"status\":\"Normal\",\"summary\":\"ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Deployment\",\"name\":\"payments-api\",\"namespace\":\"payments\",\"uid\":\"uid-dep-payments\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Scaled up replica set payments-api-rev4 to 1\",\"reason\":\"ScalingReplicaSet\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-dep-payments\",\"truncated\":false}",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-dep-scale\",\"uid\":\"uid-ev-dep-1\"},\"status\":\"Normal\",\"summary\":\"ScalingReplicaSet: Scaled up replica set payments-api-rev4 to 1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Deployment\",\"name\":\"payments-api\",\"namespace\":\"payments\",\"uid\":\"uid-dep-payments\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Scaled up replica set payments-api-rev4 to 1\",\"reason\":\"ScalingReplicaSet\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-dep-payments\",\"truncated\":false,\"warning_count\":0}",
         "notes": [
           "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
         ]
@@ -299,7 +308,7 @@
         "state": "sampled",
         "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-rs-rev4 limit=30",
         "format": "json",
-        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-rs-create\",\"uid\":\"uid-ev-rs-1\"},\"status\":\"Normal\",\"summary\":\"SuccessfulCreate: Created pod: payments-api-rev4-surge1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"namespace\":\"payments\",\"uid\":\"uid-rs-rev4\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Created pod: payments-api-rev4-surge1\",\"reason\":\"SuccessfulCreate\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-rs-rev4\",\"truncated\":false}",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-rs-create\",\"uid\":\"uid-ev-rs-1\"},\"status\":\"Normal\",\"summary\":\"SuccessfulCreate: Created pod: payments-api-rev4-surge1\",\"details\":{\"count\":1,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"namespace\":\"payments\",\"uid\":\"uid-rs-rev4\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Created pod: payments-api-rev4-surge1\",\"reason\":\"SuccessfulCreate\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-rs-rev4\",\"truncated\":false,\"warning_count\":0}",
         "notes": [
           "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
         ]
@@ -319,7 +328,7 @@
         "state": "sampled",
         "query": "LIST pods namespace=payments label_selector=app=payments-api,pod-template-hash=rev4 limit=50",
         "format": "json",
-        "payload": "{\"owned_count\":1,\"pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4-surge1\",\"uid\":\"uid-pod-surge-1\"},\"status\":\"ImagePullBackOff\",\"summary\":\"Ready 0/1 | restarts 0 | node worker-02\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{\"waiting\":{\"message\":\"Back-off pulling image \\\"registry.example.internal/payments:v4.2.0\\\"\",\"reason\":\"ImagePullBackOff\"}}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"generation\":0,\"labels\":{\"app\":\"payments-api\",\"pod-template-hash\":\"rev4\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"}],\"phase\":\"Pending\",\"reason\":\"\",\"restart_policy\":\"\"}}],\"truncated\":false,\"unhealthy_count\":1}"
+        "payload": "{\"owned_count\":1,\"pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4-surge1\",\"uid\":\"uid-pod-surge-1\"},\"status\":\"ImagePullBackOff\",\"summary\":\"Ready 0/1 | restarts 0 | node worker-02\",\"details\":{\"conditions\":[],\"container_status\":{\"expected\":1,\"init_ready_or_completed\":0,\"regular_expected\":1,\"regular_ready\":0,\"regular_reported\":1,\"reported\":1,\"restarts\":0},\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{\"waiting\":{\"message\":\"Back-off pulling image \\\"registry.example.internal/payments:v4.2.0\\\"\",\"reason\":\"ImagePullBackOff\"}}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"generation\":0,\"labels\":{\"app\":\"payments-api\",\"pod-template-hash\":\"rev4\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"}],\"phase\":\"Pending\",\"reason\":\"\",\"restart_policy\":\"\"}}],\"truncated\":false,\"unhealthy_count\":1}"
       },
       {
         "id": "O6",
@@ -336,7 +345,7 @@
         "state": "sampled",
         "query": "LIST events namespace=payments field_selector=involvedObject.uid=uid-pod-surge-1 limit=30",
         "format": "json",
-        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-surge-pull\",\"uid\":\"uid-ev-surge-1\"},\"status\":\"Warning\",\"summary\":\"Failed: Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"details\":{\"count\":4,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"payments-api-rev4-surge1\",\"namespace\":\"payments\",\"uid\":\"uid-pod-surge-1\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"reason\":\"Failed\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-surge-1\",\"truncated\":false}",
+        "payload": "{\"events\":[{\"ref\":{\"kind\":\"events\",\"namespace\":\"payments\",\"name\":\"ev-surge-pull\",\"uid\":\"uid-ev-surge-1\"},\"status\":\"Warning\",\"summary\":\"Failed: Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"details\":{\"count\":4,\"created_at\":\"2026-12-17T11:55:00Z\",\"event_time\":null,\"first_timestamp\":null,\"involved_object\":{\"kind\":\"Pod\",\"name\":\"payments-api-rev4-surge1\",\"namespace\":\"payments\",\"uid\":\"uid-pod-surge-1\"},\"last_timestamp\":\"2026-12-17T11:55:00Z\",\"message\":\"Failed to pull image \\\"registry.example.internal/payments:v4.2.0\\\": manifest unknown\",\"reason\":\"Failed\"}}],\"matched_count\":1,\"selector\":\"involvedObject.uid=uid-pod-surge-1\",\"truncated\":false,\"warning_count\":1}",
         "notes": [
           "Events are a best-effort bounded page with limited retention; an empty sample does not prove no failure occurred"
         ]
@@ -458,35 +467,53 @@
       {
         "id": "E18",
         "observation_id": "O2",
+        "label": "Deployment events · warning count",
+        "json_pointer": "/warning_count"
+      },
+      {
+        "id": "E19",
+        "observation_id": "O2",
         "label": "Deployment events · summary",
         "json_pointer": "/events/0/summary"
       },
       {
-        "id": "E19",
+        "id": "E20",
+        "observation_id": "O4",
+        "label": "Newest ReplicaSet events · warning count",
+        "json_pointer": "/warning_count"
+      },
+      {
+        "id": "E21",
         "observation_id": "O4",
         "label": "Newest ReplicaSet events · summary",
         "json_pointer": "/events/0/summary"
       },
       {
-        "id": "E20",
+        "id": "E22",
         "observation_id": "O5",
         "label": "Deployment child Pods · unhealthy count",
         "json_pointer": "/unhealthy_count"
       },
       {
-        "id": "E21",
+        "id": "E23",
         "observation_id": "O5",
         "label": "Deployment child Pods · status",
         "json_pointer": "/pods/0/status"
       },
       {
-        "id": "E22",
+        "id": "E24",
         "observation_id": "O5",
         "label": "Deployment child Pods · summary",
         "json_pointer": "/pods/0/summary"
       },
       {
-        "id": "E23",
+        "id": "E25",
+        "observation_id": "O6",
+        "label": "Child Pod events · payments-api-rev4-surge1 · warning count",
+        "json_pointer": "/warning_count"
+      },
+      {
+        "id": "E26",
         "observation_id": "O6",
         "label": "Child Pod events · payments-api-rev4-surge1 · summary",
         "json_pointer": "/events/0/summary"
