@@ -721,7 +721,14 @@ func TestOversizedToolResponseBoundedAndValidUTF8(t *testing.T) {
 		})
 	}
 
+	var disableReads atomic.Bool
+	var readsAfterDisable atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if disableReads.Load() {
+			readsAfterDisable.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/namespaces/" + pinnedNS + "/pods":
@@ -752,43 +759,119 @@ func TestOversizedToolResponseBoundedAndValidUTF8(t *testing.T) {
 	_, _ = p.readFrame(t)
 	p.mustSendRaw(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
-	checks := []struct {
-		name string
-		req  string
-	}{
-		{
-			name: "kubix_list_resources",
-			req:  `{"jsonrpc":"2.0","id":"big-list","method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"pods","limit":100}}}`,
-		},
-		{
-			name: "kubix_collect_bundle",
-			req:  `{"jsonrpc":"2.0","id":"big-bundle","method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"namespace","format":"json"}}}`,
-		},
-	}
-
-	for _, tc := range checks {
-		p.mustSendRaw(t, tc.req)
-		frame, _ := p.readFrame(t)
-		res := parseToolResult(t, frame)
-		if res.IsError {
-			t.Fatalf("%s returned tool error: %+v", tc.name, res.Content)
-		}
-		if len(res.Content) != 1 {
-			t.Fatalf("%s expected 1 content item, got %d", tc.name, len(res.Content))
-		}
-		text := res.Content[0].Text
-		if !strings.Contains(text, "TRUNCATED TO 64 KiB MCP RESPONSE BUDGET") {
-			t.Fatalf("%s expected truncation suffix in oversized response (len=%d)", tc.name, len(text))
-		}
+	decodeInnerJSON := func(name, text string) map[string]any {
+		t.Helper()
 		if len(text) > maxResponseBytes {
-			t.Fatalf("%s exceeded 65536-byte total budget (including suffix): got %d bytes", tc.name, len(text))
+			t.Fatalf("%s exceeded 65536-byte total budget: got %d bytes", name, len(text))
 		}
 		if !utf8.ValidString(text) {
-			t.Fatalf("%s truncated oversized response is not valid UTF-8", tc.name)
+			t.Fatalf("%s oversized response is not valid UTF-8", name)
 		}
 		if strings.ContainsRune(text, '\ufffd') {
-			t.Fatalf("%s truncated oversized response split a multi-byte UTF-8 rune into U+FFFD", tc.name)
+			t.Fatalf("%s oversized response split a multi-byte UTF-8 rune into U+FFFD", name)
 		}
+		var env map[string]any
+		if err := json.Unmarshal([]byte(text), &env); err != nil {
+			t.Fatalf("%s returned invalid inner JSON (%v); len=%d tail=%q", name, err, len(text), text[max(0, len(text)-120):])
+		}
+		return env
+	}
+
+	// 1. Oversized kubix_list_resources must return valid JSON reduced by whole items.
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":"big-list","method":"tools/call","params":{"name":"kubix_list_resources","arguments":{"kind":"pods","limit":100}}}`)
+	listFrame, _ := p.readFrame(t)
+	listRes := parseToolResult(t, listFrame)
+	if listRes.IsError || len(listRes.Content) != 1 {
+		t.Fatalf("kubix_list_resources failed: %+v", listRes)
+	}
+	listEnv := decodeInnerJSON("kubix_list_resources", listRes.Content[0].Text)
+	if listEnv["truncated"] != true {
+		t.Fatalf("kubix_list_resources expected truncated=true, got %+v", listEnv["truncated"])
+	}
+	listItems, ok := listEnv["resources"].([]any)
+	if !ok || len(listItems) == 0 || len(listItems) >= 100 {
+		t.Fatalf("kubix_list_resources expected whole-item reduced resources (0 < len < 100), got %d", len(listItems))
+	}
+	if listEnv["returned_resources"] == nil || listEnv["omitted_resources"] == nil {
+		t.Fatalf("kubix_list_resources missing returned/omitted counts: %+v", listEnv)
+	}
+
+	// 2. Oversized kubix_collect_bundle(format="md", verbose=true) must keep a valid JSON envelope.
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":"big-bundle-md","method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"namespace","format":"md","verbose":true}}}`)
+	mdFrame, _ := p.readFrame(t)
+	mdRes := parseToolResult(t, mdFrame)
+	if mdRes.IsError || len(mdRes.Content) != 1 {
+		t.Fatalf("kubix_collect_bundle(md) failed: %+v", mdRes)
+	}
+	mdEnv := decodeInnerJSON("kubix_collect_bundle(md)", mdRes.Content[0].Text)
+	if mdEnv["schema_version"] != "kubix.bundle/v1" || mdEnv["untrusted_cluster_data"] != true {
+		t.Fatalf("kubix_collect_bundle(md) missing schema or trust metadata: %+v", mdEnv)
+	}
+	if mdText, ok := mdEnv["markdown"].(string); !ok || mdText == "" {
+		t.Fatalf("kubix_collect_bundle(md) missing markdown field")
+	}
+
+	// 3. Oversized kubix_collect_bundle(format="json") returns compact valid JSON envelope
+	// with real citation_ids while retaining full capture in session cache.
+	p.mustSendRaw(t, `{"jsonrpc":"2.0","id":"big-bundle","method":"tools/call","params":{"name":"kubix_collect_bundle","arguments":{"kind":"namespace","format":"json"}}}`)
+	bundleFrame, _ := p.readFrame(t)
+	bundleRes := parseToolResult(t, bundleFrame)
+	if bundleRes.IsError || len(bundleRes.Content) != 1 {
+		t.Fatalf("kubix_collect_bundle(json) failed: %+v", bundleRes)
+	}
+	bundleEnv := decodeInnerJSON("kubix_collect_bundle(json)", bundleRes.Content[0].Text)
+	if bundleEnv["truncated"] != true {
+		t.Fatalf("kubix_collect_bundle(json) expected truncated=true, got %+v", bundleEnv["truncated"])
+	}
+	invID, _ := bundleEnv["investigation_id"].(string)
+	if invID == "" || bundleEnv["schema_version"] != "kubix.bundle/v1" || bundleEnv["untrusted_cluster_data"] != true {
+		t.Fatalf("kubix_collect_bundle(json) missing compact envelope metadata: %+v", bundleEnv)
+	}
+	if _, ok := bundleEnv["coverage"].(map[string]any); !ok {
+		t.Fatalf("kubix_collect_bundle(json) missing coverage metadata: %+v", bundleEnv)
+	}
+	citIDs, ok := bundleEnv["citation_ids"].([]any)
+	if !ok || len(citIDs) == 0 {
+		t.Fatalf("kubix_collect_bundle(json) missing advertised citation_ids: %+v", bundleEnv)
+	}
+	advertisedCID, _ := citIDs[0].(string)
+	if advertisedCID == "" {
+		t.Fatalf("first advertised citation_id was empty: %+v", citIDs)
+	}
+
+	// 4. Disable ALL backend reads and resolve the advertised citation via kubix_read_citation.
+	disableReads.Store(true)
+	readReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "read-cached-cit",
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "kubix_read_citation",
+			"arguments": map[string]any{
+				"investigation_id": invID,
+				"citation_id":      advertisedCID,
+			},
+		},
+	})
+	p.mustSendRaw(t, string(readReq))
+	citFrame, _ := p.readFrame(t)
+	citRes := parseToolResult(t, citFrame)
+	if citRes.IsError || len(citRes.Content) != 1 {
+		t.Fatalf("kubix_read_citation(%s) failed after disabling backend: %+v", advertisedCID, citRes)
+	}
+	if got := readsAfterDisable.Load(); got != 0 {
+		t.Fatalf("kubix_read_citation performed %d live backend reads, want 0", got)
+	}
+	citEnv := decodeInnerJSON("kubix_read_citation", citRes.Content[0].Text)
+	if citEnv["investigation_id"] != invID {
+		t.Fatalf("kubix_read_citation investigation_id changed: got %v want %s", citEnv["investigation_id"], invID)
+	}
+	if citEnv["excerpt"] == nil {
+		t.Fatalf("kubix_read_citation returned nil excerpt: %+v", citEnv)
+	}
+	excerptJSON, _ := json.Marshal(citEnv["excerpt"])
+	if !strings.Contains(string(excerptJSON), "worker-000") && !strings.Contains(string(excerptJSON), "100") && !strings.Contains(string(excerptJSON), "CrashLoopBackOff") {
+		t.Fatalf("kubix_read_citation excerpt did not contain original captured fixture data: %s", excerptJSON)
 	}
 
 	if err := p.closeAndWait(t); err != nil {

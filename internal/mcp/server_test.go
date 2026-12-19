@@ -126,13 +126,21 @@ func TestToolJSONTruncatesOnUTF8Boundary(t *testing.T) {
 	big := strings.Repeat("·", maxResponseBytes)
 	res := toolJSON(map[string]any{"payload": big}, false)
 	text := res["content"].([]map[string]any)[0]["text"].(string)
-	if !strings.Contains(text, "TRUNCATED TO 64 KiB MCP RESPONSE BUDGET") {
-		t.Fatal("expected truncation marker")
+	if len(text) > maxResponseBytes {
+		t.Fatalf("toolJSON exceeded 64 KiB budget: len=%d", len(text))
 	}
-	if !strings.HasPrefix(text, "{\n") || !strings.Contains(text, "·") {
-		t.Fatal("unexpected truncated payload prefix")
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+		t.Fatalf("toolJSON produced invalid JSON: %v", err)
 	}
-	// Ensure valid UTF-8 after slicing.
+	if decoded["truncated"] != true {
+		t.Fatalf("expected truncated=true in bounded envelope, got %+v", decoded["truncated"])
+	}
+	payload, ok := decoded["payload"].(string)
+	if !ok || !strings.Contains(payload, "·") || !strings.Contains(payload, "[TRUNCATED]") {
+		t.Fatalf("unexpected truncated payload: %q", payload)
+	}
+	// Ensure valid UTF-8 with no split multibyte runes.
 	for _, r := range text {
 		if r == '\ufffd' {
 			t.Fatal("truncation split a multi-byte UTF-8 rune")

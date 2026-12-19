@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/evan-ctrlai/kubix/internal/bundle"
 	"github.com/evan-ctrlai/kubix/internal/core"
@@ -254,7 +257,13 @@ func (s *Server) toolCollectBundle(ctx context.Context, rawArgs json.RawMessage)
 	} else {
 		resp["markdown"] = bundle.RenderMarkdown(b, args.Verbose)
 	}
-	return toolJSON(resp, false)
+	if encoded, err := json.MarshalIndent(resp, "", "  "); err == nil {
+		if len(encoded) <= maxResponseBytes {
+			return toolJSONResult(string(encoded), false)
+		}
+		return s.compactBundleResponse(b, outcome, len(encoded), format, args.Verbose)
+	}
+	return toolError("failed to encode tool response")
 }
 
 func (s *Server) toolReadCitation(rawArgs json.RawMessage) map[string]any {
@@ -524,10 +533,20 @@ func decodeStrictJSON(raw json.RawMessage, dst any) error {
 }
 
 func toolError(message string) map[string]any {
+	out, _ := redact.TruncateUTF8String(redact.Text(message, 2000), min(maxResponseBytes, 4096), "\n[TRUNCATED]")
 	return map[string]any{
 		"isError": true,
 		"content": []map[string]any{
-			{"type": "text", "text": redact.Text(message, 2000)},
+			{"type": "text", "text": out},
+		},
+	}
+}
+
+func toolJSONResult(text string, isError bool) map[string]any {
+	return map[string]any{
+		"isError": isError,
+		"content": []map[string]any{
+			{"type": "text", "text": text},
 		},
 	}
 }
@@ -537,16 +556,415 @@ func truncateMCPResponse(encoded []byte, maxBytes int) string {
 	return out
 }
 
+func (s *Server) compactBundleResponse(b bundle.Bundle, outcome core.OperationOutcome, fullBytes int, format string, verbose bool) map[string]any {
+	allCitationIDs := make([]string, 0, len(b.Investigation.Citations))
+	for _, c := range b.Investigation.Citations {
+		if c.ID != "" {
+			allCitationIDs = append(allCitationIDs, c.ID)
+		}
+	}
+	limitations := append([]string(nil), b.Investigation.Limitations...)
+
+	buildEnvelope := func(citIDs []string, lims []string, body string, includeEmptyBody bool) map[string]any {
+		resp := s.baseEnvelope()
+		resp["investigation_id"] = b.Investigation.ID
+		resp["target"] = b.Target
+		resp["schema_version"] = b.SchemaVersion
+		resp["redaction_summary"] = b.RedactionSummary
+		resp["outcome"] = outcome
+		resp["truncated"] = true
+		resp["truncation_reason"] = "bundle exceeded 64 KiB MCP response budget; full sanitized capture is cached in session for kubix_read_citation"
+		cov := map[string]any{
+			"observations_total":  len(b.Investigation.Observations),
+			"citations_total":     len(allCitationIDs),
+			"citations_returned":  len(citIDs),
+			"citations_omitted":   len(allCitationIDs) - len(citIDs),
+			"resources_total":     len(b.Investigation.Resources),
+			"full_bytes":          fullBytes,
+			"response_budget":     maxResponseBytes,
+			"full_capture_cached": true,
+		}
+		if len(lims) > 0 {
+			cov["limitations"] = lims
+		}
+		resp["coverage"] = cov
+		resp["citation_ids"] = citIDs
+		if format == "md" {
+			resp["markdown"] = body
+		} else if body != "" || includeEmptyBody {
+			resp["summary_markdown"] = body
+		}
+		return resp
+	}
+
+	body := b.SummaryMarkdown
+	if format == "md" {
+		body = bundle.RenderMarkdown(b, verbose)
+	}
+
+	// Fast path: full compact envelope fits as-is.
+	env := buildEnvelope(allCitationIDs, limitations, body, false)
+	if encoded, err := json.MarshalIndent(env, "", "  "); err == nil && len(encoded) <= maxResponseBytes {
+		return toolJSONResult(string(encoded), false)
+	}
+
+	// Bound unusually large limitation lists and leave budget for body alongside citation_ids.
+	if len(limitations) > 20 {
+		limitations = limitations[:20]
+	}
+	citIDs := allCitationIDs
+	if encodedCits, err := json.MarshalIndent(citIDs, "", "  "); err == nil && len(encodedCits) > maxResponseBytes/2 {
+		citIDs = fitStringSliceToBytes(citIDs, maxResponseBytes/2)
+	}
+
+	// Binary-search body text so the complete JSON envelope stays <= maxResponseBytes.
+	if body != "" {
+		emptyEnv := buildEnvelope(citIDs, limitations, "", true)
+		if emptyEnc, err := json.MarshalIndent(emptyEnv, "", "  "); err == nil && len(emptyEnc) <= maxResponseBytes {
+			if shrunk, ok := fitJSONStringToBudget(body, maxResponseBytes-(len(emptyEnc)-2)); ok {
+				env = buildEnvelope(citIDs, limitations, shrunk, true)
+				if encoded, err := json.MarshalIndent(env, "", "  "); err == nil && len(encoded) <= maxResponseBytes {
+					return toolJSONResult(string(encoded), false)
+				}
+			}
+		}
+	}
+
+	// Fallback: drop oversized body and reduce citation_ids / limitations by whole items.
+	fallbackBody := ""
+	if format == "md" {
+		fallbackBody = "[TRUNCATED]"
+	}
+	if _, encoded, ok := fitCountByBinarySearch(len(citIDs), func(n int) ([]byte, error) {
+		return json.MarshalIndent(buildEnvelope(citIDs[:n], limitations, fallbackBody, false), "", "  ")
+	}, maxResponseBytes); ok {
+		return toolJSONResult(string(encoded), false)
+	}
+	if _, encoded, ok := fitCountByBinarySearch(len(limitations), func(n int) ([]byte, error) {
+		return json.MarshalIndent(buildEnvelope([]string{}, limitations[:n], fallbackBody, false), "", "  ")
+	}, maxResponseBytes); ok {
+		return toolJSONResult(string(encoded), false)
+	}
+	trimmedOutcome := outcome
+	trimmedOutcome.Gaps = nil
+	resp := buildEnvelope([]string{}, nil, fallbackBody, false)
+	resp["outcome"] = trimmedOutcome
+	if encoded, err := json.MarshalIndent(resp, "", "  "); err == nil && len(encoded) <= maxResponseBytes {
+		return toolJSONResult(string(encoded), false)
+	}
+	return toolError("tool response exceeded 64 KiB MCP response budget and could not be safely compacted")
+}
+
+var protectedEnvelopeKeys = map[string]bool{
+	"context":                true,
+	"namespace_scope":        true,
+	"demo":                   true,
+	"untrusted_cluster_data": true,
+	"trust_boundary":         true,
+	"investigation_id":       true,
+	"schema_version":         true,
+	"truncated":              true,
+	"truncation_reason":      true,
+	"kind":                   true,
+}
+
 func toolJSON(payload map[string]any, isError bool) map[string]any {
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return toolError("failed to encode tool response")
 	}
-	text := truncateMCPResponse(encoded, maxResponseBytes)
-	return map[string]any{
-		"isError": isError,
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
+	if len(encoded) <= maxResponseBytes {
+		return toolJSONResult(string(encoded), isError)
 	}
+	bounded, ok := boundPayloadBeforeSerialize(payload, maxResponseBytes)
+	if !ok {
+		return toolError("tool response exceeded 64 KiB MCP response budget and could not be safely compacted")
+	}
+	return toolJSONResult(string(bounded), isError)
+}
+
+func boundPayloadBeforeSerialize(payload map[string]any, maxBytes int) ([]byte, bool) {
+	bounded := maps.Clone(payload)
+	bounded["truncated"] = true
+	if _, exists := bounded["truncation_reason"]; !exists {
+		bounded["truncation_reason"] = "response exceeded 64 KiB MCP response budget"
+	}
+
+	// 1. Reduce []core.Resource by whole items (list responses) or compact oversized details (get response).
+	if resSlice, ok := bounded["resources"].([]core.Resource); ok && len(resSlice) > 0 {
+		total := len(resSlice)
+		if total > 1 {
+			if k, enc, fits := fitCountByBinarySearch(total, func(n int) ([]byte, error) {
+				bounded["resources"] = resSlice[:n]
+				bounded["returned_resources"] = n
+				bounded["omitted_resources"] = total - n
+				bounded["total_resources"] = total
+				return json.MarshalIndent(bounded, "", "  ")
+			}, maxBytes); fits && k > 0 {
+				return enc, true
+			}
+		}
+		compacted := make([]core.Resource, total)
+		for i, r := range resSlice {
+			compacted[i] = compactResourceForMCP(r)
+		}
+		if total == 1 {
+			bounded["resources"] = compacted
+			if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+				return enc, true
+			}
+		} else {
+			if k, enc, fits := fitCountByBinarySearch(total, func(n int) ([]byte, error) {
+				bounded["resources"] = compacted[:n]
+				bounded["returned_resources"] = n
+				bounded["omitted_resources"] = total - n
+				bounded["total_resources"] = total
+				return json.MarshalIndent(bounded, "", "  ")
+			}, maxBytes); fits && k > 0 {
+				return enc, true
+			}
+		}
+		bounded["resources"] = resSlice[:0]
+		bounded["returned_resources"] = 0
+		bounded["omitted_resources"] = total
+		bounded["total_resources"] = total
+	}
+
+	// 2. If a non-string citation excerpt expanded past budget under JSON indentation/escaping,
+	// flatten it to a bounded UTF-8 string (preserving the 16 KiB raw excerpt limit) so step 4 can fit it.
+	if rawExcerpt, exists := bounded["excerpt"]; exists {
+		if _, isStr := rawExcerpt.(string); !isStr && rawExcerpt != nil {
+			if compactBytes, err := json.Marshal(rawExcerpt); err == nil {
+				bounded["excerpt"], _ = redact.TruncateUTF8Bytes(compactBytes, maxCitationExcerptBytes, "\n[TRUNCATED]")
+				if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+					return enc, true
+				}
+			}
+		}
+	}
+
+	// 3. Shrink oversized strings inside nested "data" map (e.g. kubix_pod_logs data.logs).
+	if dataMap, ok := bounded["data"].(map[string]any); ok && len(dataMap) > 0 {
+		clonedData := maps.Clone(dataMap)
+		bounded["data"] = clonedData
+		dataKeys := orderedStringKeys(clonedData, []string{"logs"}, false)
+		for _, dk := range dataKeys {
+			orig := clonedData[dk].(string)
+			clonedData[dk] = ""
+			emptyEnc, err := json.MarshalIndent(bounded, "", "  ")
+			if err == nil && len(emptyEnc) <= maxBytes {
+				if shrunk, fits := fitJSONStringToBudget(orig, maxBytes-(len(emptyEnc)-2)); fits {
+					clonedData[dk] = shrunk
+					if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+						return enc, true
+					}
+				}
+			}
+			if len(orig) > len("[TRUNCATED]") {
+				clonedData[dk] = "[TRUNCATED]"
+			} else {
+				clonedData[dk] = orig
+			}
+		}
+		if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+			return enc, true
+		}
+	}
+
+	// 4. Shrink oversized top-level string fields (markdown, summary_markdown, excerpt, payload, etc.).
+	topKeys := orderedStringKeys(bounded, []string{"markdown", "summary_markdown", "excerpt", "payload"}, true)
+	for _, k := range topKeys {
+		orig := bounded[k].(string)
+		bounded[k] = ""
+		emptyEnc, err := json.MarshalIndent(bounded, "", "  ")
+		if err == nil && len(emptyEnc) <= maxBytes {
+			if shrunk, fits := fitJSONStringToBudget(orig, maxBytes-(len(emptyEnc)-2)); fits {
+				bounded[k] = shrunk
+				if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+					return enc, true
+				}
+			}
+		}
+		if len(orig) > len("[TRUNCATED]") {
+			bounded[k] = "[TRUNCATED]"
+		} else {
+			bounded[k] = orig
+		}
+	}
+	if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+		return enc, true
+	}
+
+	// 5. Reduce slice fields (e.g. citation_ids, errors) by whole items.
+	sliceKeys := make([]string, 0)
+	for k, v := range bounded {
+		switch v.(type) {
+		case []string, []any:
+			sliceKeys = append(sliceKeys, k)
+		}
+	}
+	sort.Strings(sliceKeys)
+	for _, k := range sliceKeys {
+		switch s := bounded[k].(type) {
+		case []string:
+			if len(s) == 0 {
+				continue
+			}
+			if _, enc, fits := fitCountByBinarySearch(len(s), func(n int) ([]byte, error) {
+				bounded[k] = s[:n]
+				return json.MarshalIndent(bounded, "", "  ")
+			}, maxBytes); fits {
+				return enc, true
+			}
+			bounded[k] = s[:0]
+		case []any:
+			if len(s) == 0 {
+				continue
+			}
+			if _, enc, fits := fitCountByBinarySearch(len(s), func(n int) ([]byte, error) {
+				bounded[k] = s[:n]
+				return json.MarshalIndent(bounded, "", "  ")
+			}, maxBytes); fits {
+				return enc, true
+			}
+			bounded[k] = s[:0]
+		}
+	}
+
+	// 6. Trim observation metadata lists (notes/errors) if still over budget.
+	if obsMap, ok := bounded["observation"].(map[string]any); ok {
+		clonedObs := maps.Clone(obsMap)
+		bounded["observation"] = clonedObs
+		for _, field := range []string{"notes", "errors"} {
+			if items, ok := clonedObs[field].([]string); ok && len(items) > 0 {
+				if _, enc, fits := fitCountByBinarySearch(len(items), func(n int) ([]byte, error) {
+					clonedObs[field] = items[:n]
+					return json.MarshalIndent(bounded, "", "  ")
+				}, maxBytes); fits {
+					return enc, true
+				}
+				clonedObs[field] = items[:0]
+			}
+		}
+	}
+
+	if enc, err := json.MarshalIndent(bounded, "", "  "); err == nil && len(enc) <= maxBytes {
+		return enc, true
+	}
+	return nil, false
+}
+
+func compactResourceForMCP(r core.Resource) core.Resource {
+	cp := r
+	if len(r.Details) > 0 {
+		cp.Details = map[string]any{
+			"omitted": true,
+			"reason":  "resource details exceeded 64 KiB MCP response budget",
+		}
+	}
+	if len(cp.Summary) > 1024 {
+		cp.Summary, _ = redact.TruncateUTF8String(cp.Summary, 1024, " [TRUNCATED]")
+	}
+	if len(cp.Status) > 256 {
+		cp.Status, _ = redact.TruncateUTF8String(cp.Status, 256, " [TRUNCATED]")
+	}
+	return cp
+}
+
+func orderedStringKeys(m map[string]any, priority []string, skipProtected bool) []string {
+	seen := make(map[string]bool, len(priority))
+	var out []string
+	for _, k := range priority {
+		if skipProtected && protectedEnvelopeKeys[k] {
+			continue
+		}
+		if s, ok := m[k].(string); ok && len(s) > 0 {
+			out = append(out, k)
+			seen[k] = true
+		}
+	}
+	var rest []string
+	for k, v := range m {
+		if seen[k] || (skipProtected && protectedEnvelopeKeys[k]) {
+			continue
+		}
+		if s, ok := v.(string); ok && len(s) > 64 {
+			rest = append(rest, k)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		li := len(m[rest[i]].(string))
+		lj := len(m[rest[j]].(string))
+		if li != lj {
+			return li > lj
+		}
+		return rest[i] < rest[j]
+	})
+	return append(out, rest...)
+}
+
+func fitJSONStringToBudget(s string, maxEncodedBytes int) (string, bool) {
+	if maxEncodedBytes < 2 {
+		return "", false
+	}
+	validS := s
+	if !utf8.ValidString(validS) {
+		validS = strings.ToValidUTF8(validS, "\ufffd")
+	}
+	if enc, err := json.Marshal(validS); err == nil && len(enc) <= maxEncodedBytes {
+		return validS, true
+	}
+	const suffix = "\n[TRUNCATED]"
+	lo := len(suffix)
+	hi := min(len(validS), maxEncodedBytes)
+	best := ""
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		cand, _ := redact.TruncateUTF8String(validS, mid, suffix)
+		enc, err := json.Marshal(cand)
+		if err == nil && len(enc) <= maxEncodedBytes {
+			best = cand
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != "" {
+		return best, true
+	}
+	if enc, err := json.Marshal("[TRUNCATED]"); err == nil && len(enc) <= maxEncodedBytes {
+		return "[TRUNCATED]", true
+	}
+	return "", false
+}
+
+func fitStringSliceToBytes(items []string, maxBytes int) []string {
+	k, _, ok := fitCountByBinarySearch(len(items), func(n int) ([]byte, error) {
+		return json.MarshalIndent(items[:n], "", "  ")
+	}, maxBytes)
+	if !ok {
+		return []string{}
+	}
+	return items[:k]
+}
+
+func fitCountByBinarySearch(total int, marshalFn func(n int) ([]byte, error), maxBytes int) (int, []byte, bool) {
+	lo, hi := 0, total
+	bestN := -1
+	var bestEnc []byte
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		enc, err := marshalFn(mid)
+		if err == nil && len(enc) <= maxBytes {
+			bestN = mid
+			bestEnc = enc
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if bestN < 0 {
+		return 0, nil, false
+	}
+	return bestN, bestEnc, true
 }
