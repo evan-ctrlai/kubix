@@ -32,69 +32,159 @@ import (
 func TestR12AskQuestionSanitizedConsistently(t *testing.T) {
 	const rawSecret = "AKIAIOSFODNN7EXAMPLE"
 	const rawPass = "super-secret-pass-987"
-	var capturedBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		capturedBody = string(body)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"Checked [R1]."}}]}`)
-	}))
-	defer srv.Close()
 
-	oversized := "benign-prefix \x1b[31m\x00 password=" + rawPass + " key=" + rawSecret + " " + strings.Repeat("日", 33000)
-
-	outPath := filepath.Join(t.TempDir(), "ask.json")
-	var stdout, stderr bytes.Buffer
-	opts := Options{
-		Command:              "ask",
-		Demo:                 true,
-		Format:               "json",
-		Quiet:                true,
-		OutPath:              outPath,
-		Args:                 []string{oversized},
-		InvestigationTimeout: 10 * time.Second,
-	}
-	settings := config.DefaultModelSettings()
-	settings.BaseURL = srv.URL
-	settings.Model = "test-model"
-	settings.Timeout = 5 * time.Second
-	settings.InvestigationTimeout = 10 * time.Second
-
-	_ = runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr)
-
-	// Check captured model request has no raw secret or control chars.
-	if strings.Contains(capturedBody, rawSecret) || strings.Contains(capturedBody, rawPass) || strings.Contains(capturedBody, "\x1b") || strings.Contains(capturedBody, `\u001b`) {
-		t.Fatalf("raw secret or control char leaked to model request")
+	newToolCallModelServer := func(t *testing.T) (*httptest.Server, *[]string) {
+		t.Helper()
+		var bodies []string
+		turn := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(body))
+			turn++
+			w.Header().Set("Content-Type", "application/json")
+			if turn%2 == 1 {
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"list_resources","arguments":"{\"kind\":\"pods\"}"}}]}}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"Checked pods [R1]."}}]}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &bodies
 	}
 
-	// Check JSON on disk (or stdout mode) never contains raw markers or controls.
-	diskBytes, err := os.ReadFile(outPath)
-	if err == nil {
-		if strings.Contains(string(diskBytes), rawSecret) || strings.Contains(string(diskBytes), rawPass) || strings.Contains(string(diskBytes), `\u001b`) || strings.Contains(string(diskBytes), `\u0000`) {
-			t.Fatalf("raw secret or control char leaked into ask JSON file: %q", string(diskBytes[:min(len(diskBytes), 300)]))
+	t.Run("usable question sanitizes model request, disk --out JSON, and stdout JSON with exit 0", func(t *testing.T) {
+		srv, bodies := newToolCallModelServer(t)
+		question := "benign-prefix \x1b[31m\x00 password=" + rawPass + " key=" + rawSecret + " " + strings.Repeat("日", 200)
+
+		outPath := filepath.Join(t.TempDir(), "ask.json")
+		var stdout, stderr bytes.Buffer
+		opts := Options{
+			Command:              "ask",
+			Demo:                 true,
+			Format:               "json",
+			Quiet:                true,
+			OutPath:              outPath,
+			Args:                 []string{question},
+			InvestigationTimeout: 10 * time.Second,
 		}
-	}
+		settings := config.DefaultModelSettings()
+		settings.BaseURL = srv.URL
+		settings.Model = "test-model"
+		settings.Timeout = 5 * time.Second
+		settings.InvestigationTimeout = 10 * time.Second
 
-	// Also verify stdout JSON mode directly.
-	stdout.Reset()
-	stderr.Reset()
-	opts.OutPath = ""
-	_ = runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr)
-	outStr := stdout.String()
-	if strings.Contains(outStr, rawSecret) || strings.Contains(outStr, rawPass) || strings.Contains(outStr, `\u001b`) || strings.Contains(outStr, `\u0000`) {
-		t.Fatalf("raw secret or control char leaked into ask JSON stdout: %q", outStr[:min(len(outStr), 300)])
-	}
-	var env map[string]any
-	if err := json.Unmarshal([]byte(outStr), &env); err != nil {
-		t.Fatalf("stdout is not valid JSON: %v", err)
-	}
-	q, _ := env["question"].(string)
-	if !strings.Contains(q, "benign-prefix") {
-		t.Fatalf("benign prefix lost in sanitized question: %q", q[:min(len(q), 120)])
-	}
-	if utf8.RuneCountInString(q) > 32000 {
-		t.Fatalf("sanitized question exceeded 32000 runes: %d", utf8.RuneCountInString(q))
-	}
+		if code := runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr); code != 0 {
+			t.Fatalf("runAsk(--out) expected exit 0, got %d (stderr=%q)", code, stderr.String())
+		}
+		if len(*bodies) < 2 || (*bodies)[0] == "" {
+			t.Fatalf("model server was not called with a tool-call turn: calls=%d", len(*bodies))
+		}
+		reqBody := (*bodies)[0]
+		if !strings.Contains(reqBody, "benign-prefix") || !strings.Contains(reqBody, "[REDACTED]") {
+			t.Fatalf("captured model request missing benign prefix or redaction marker: %q", reqBody[:min(len(reqBody), 300)])
+		}
+		if strings.Contains(reqBody, rawSecret) || strings.Contains(reqBody, rawPass) || strings.Contains(reqBody, "\x1b") || strings.Contains(reqBody, `\u001b`) || strings.Contains(reqBody, `\u0000`) {
+			t.Fatalf("raw secret or control char leaked to model request")
+		}
+
+		// Disk --out file MUST exist and carry the same sanitized question.
+		diskBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("expected --out disk file to be published on exit 0: %v", err)
+		}
+		diskStr := string(diskBytes)
+		if strings.Contains(diskStr, rawSecret) || strings.Contains(diskStr, rawPass) || strings.Contains(diskStr, `\u001b`) || strings.Contains(diskStr, `\u0000`) {
+			t.Fatalf("raw secret or control char leaked into ask JSON file: %q", diskStr[:min(len(diskStr), 300)])
+		}
+		var diskEnv map[string]any
+		if err := json.Unmarshal(diskBytes, &diskEnv); err != nil {
+			t.Fatalf("disk --out is not valid JSON: %v", err)
+		}
+		diskQ, _ := diskEnv["question"].(string)
+		if !strings.Contains(diskQ, "benign-prefix") || !strings.Contains(diskQ, "[REDACTED]") {
+			t.Fatalf("disk JSON question missing benign text or redaction: %q", diskQ[:min(len(diskQ), 200)])
+		}
+
+		// Stdout JSON mode must also exit 0 and match disk question identically.
+		stdout.Reset()
+		stderr.Reset()
+		opts.OutPath = ""
+		if code := runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr); code != 0 {
+			t.Fatalf("runAsk(stdout) expected exit 0, got %d (stderr=%q)", code, stderr.String())
+		}
+		outStr := stdout.String()
+		if strings.Contains(outStr, rawSecret) || strings.Contains(outStr, rawPass) || strings.Contains(outStr, `\u001b`) || strings.Contains(outStr, `\u0000`) {
+			t.Fatalf("raw secret or control char leaked into ask JSON stdout: %q", outStr[:min(len(outStr), 300)])
+		}
+		var stdoutEnv map[string]any
+		if err := json.Unmarshal([]byte(outStr), &stdoutEnv); err != nil {
+			t.Fatalf("stdout is not valid JSON: %v", err)
+		}
+		if stdoutEnv["question"] != diskQ {
+			t.Fatalf("stdout and disk sanitized question diverged")
+		}
+	})
+
+	t.Run("oversized >32000-rune multibyte question enforces 32000-rune cap cleanly", func(t *testing.T) {
+		srv, bodies := newToolCallModelServer(t)
+		// 2-byte UTF-8 rune keeps 32,000 runes (~64 KiB) within MaxContextChars so the
+		// model request, --out file, and stdout JSON all execute end-to-end.
+		oversized2Byte := "benign-prefix \x1b[31m\x00 password=" + rawPass + " key=" + rawSecret + " " + strings.Repeat("é", 33000)
+		outPath := filepath.Join(t.TempDir(), "oversized.json")
+		var stdout, stderr bytes.Buffer
+		opts := Options{
+			Command:              "ask",
+			Demo:                 true,
+			Format:               "json",
+			Quiet:                true,
+			OutPath:              outPath,
+			Args:                 []string{oversized2Byte},
+			InvestigationTimeout: 10 * time.Second,
+		}
+		settings := config.DefaultModelSettings()
+		settings.BaseURL = srv.URL
+		settings.Model = "test-model"
+		settings.Timeout = 5 * time.Second
+		settings.InvestigationTimeout = 10 * time.Second
+
+		if code := runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr); code != 0 {
+			t.Fatalf("oversized 2-byte runAsk expected exit 0, got %d (stderr=%q)", code, stderr.String())
+		}
+		if len(*bodies) < 2 || (*bodies)[0] == "" {
+			t.Fatalf("oversized 2-byte question did not reach model server")
+		}
+		if strings.Contains((*bodies)[0], rawSecret) || strings.Contains((*bodies)[0], rawPass) {
+			t.Fatalf("raw secret leaked in oversized model request")
+		}
+		diskBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("expected oversized ask JSON file on disk: %v", err)
+		}
+		var diskEnv map[string]any
+		if err := json.Unmarshal(diskBytes, &diskEnv); err != nil {
+			t.Fatalf("oversized disk JSON invalid: %v", err)
+		}
+		q, _ := diskEnv["question"].(string)
+		if !utf8.ValidString(q) || !strings.Contains(q, "benign-prefix") || utf8.RuneCountInString(q) > 32000 {
+			t.Fatalf("oversized 2-byte question violated bounds: valid=%v runes=%d", utf8.ValidString(q), utf8.RuneCountInString(q))
+		}
+
+		// Also verify 3-byte >32,000-rune input stays <= 32,000 runes and sanitized in stdout JSON.
+		oversized3Byte := "benign-prefix password=" + rawPass + " " + strings.Repeat("日", 33000)
+		stdout.Reset()
+		stderr.Reset()
+		opts.OutPath = ""
+		opts.Args = []string{oversized3Byte}
+		_ = runAsk(context.Background(), opts, demo.New(), settings, &stdout, &stderr)
+		var env3 map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &env3); err != nil {
+			t.Fatalf("3-byte oversized stdout JSON invalid: %v", err)
+		}
+		q3, _ := env3["question"].(string)
+		if !utf8.ValidString(q3) || strings.Contains(q3, rawPass) || !strings.Contains(q3, "benign-prefix") || utf8.RuneCountInString(q3) > 32000 {
+			t.Fatalf("oversized 3-byte question violated bounds/redaction: valid=%v runes=%d", utf8.ValidString(q3), utf8.RuneCountInString(q3))
+		}
+	})
 }
 
 func TestR11TypedOutcomesForAskAndCollect(t *testing.T) {

@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
-	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEvent func(string)) *core.Investigation {
@@ -248,9 +247,6 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		events := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
 			event := *rawEvents[i].ev
-			var stats redact.Stats
-			event.Message, stats = redact.TextWithStats(event.Message, 1000)
-			c.addRedactStats(stats)
 			r, resStats := eventResourceWithStats(&event)
 			c.addRedactStats(resStats)
 			if validRef(r.Ref) {

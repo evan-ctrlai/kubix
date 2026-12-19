@@ -28,15 +28,17 @@ func resourceRef(kind string, meta metav1.ObjectMeta) core.ResourceRef {
 }
 
 func finishWithStats(ref core.ResourceRef, status, summary string, details map[string]any) (core.Resource, redact.Stats) {
-	var total, st redact.Stats
-	cleanStatus, st := redact.TextWithStats(status, 100)
-	total.Add(st)
-	cleanSummary, st := redact.TextWithStats(summary, 300)
-	total.Add(st)
-	cleanDetailsVal, st := redact.ValueWithStats(details, 2000)
-	total.Add(st)
+	cleanDetailsVal, total := redact.ValueWithStats(details, 2000)
 	cleanDetails, _ := cleanDetailsVal.(map[string]any)
-	return core.Resource{Ref: ref, Status: cleanStatus, Summary: cleanSummary, Details: cleanDetails}, total
+	// Status and summary are short display previews of projected details (except
+	// Service.Spec.Type and Event.Type, which count once in their callers).
+	// Scrub them via redact.Text so echoed detail fields are never double-counted.
+	return core.Resource{
+		Ref:     ref,
+		Status:  redact.Text(status, 100),
+		Summary: redact.Text(summary, 300),
+		Details: cleanDetails,
+	}, total
 }
 
 func finish(ref core.ResourceRef, status, summary string, details map[string]any) core.Resource {
@@ -408,11 +410,15 @@ func replicaSetResourceWithStats(replica *appsv1.ReplicaSet) (core.Resource, red
 		desired = *replica.Spec.Replicas
 	}
 	status := "Progressing"
-	if replica.Status.ReadyReplicas >= desired && replica.Status.ObservedGeneration >= replica.Generation {
-		status = "Ready"
-	}
 	if desired == 0 {
-		status = "ScaledToZero"
+		if replica.Status.ObservedGeneration >= replica.Generation && replica.Status.Replicas == 0 {
+			status = "ScaledToZero"
+		}
+	} else if replica.Status.ObservedGeneration >= replica.Generation &&
+		replica.Status.ReadyReplicas >= desired &&
+		replica.Status.AvailableReplicas >= desired &&
+		replica.Status.Replicas <= desired {
+		status = "Ready"
 	}
 	owners := []any{}
 	for _, owner := range replica.OwnerReferences[:min(len(replica.OwnerReferences), 10)] {
@@ -454,10 +460,24 @@ func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.St
 	if status == "" {
 		status = "ClusterIP"
 	}
-	return finishWithStats(resourceRef("services", service.ObjectMeta), status,
-		service.Spec.ClusterIP+" | "+strings.Join(portNames, ", "),
+	cleanStatus, statusStats := redact.TextWithStats(status, 100)
+	summary := service.Spec.ClusterIP + " | " + strings.Join(portNames, ", ")
+	if service.Spec.Type == corev1.ServiceTypeExternalName {
+		ext := service.Spec.ExternalName
+		if ext == "" {
+			ext = "(empty)"
+		}
+		summary = "externalName " + ext
+		if len(portNames) > 0 {
+			summary += " | " + strings.Join(portNames, ", ")
+		}
+	}
+	res, stats := finishWithStats(resourceRef("services", service.ObjectMeta), cleanStatus,
+		summary,
 		map[string]any{"created_at": timestamp(service.CreationTimestamp), "cluster_ip": service.Spec.ClusterIP,
 			"ports": ports, "selector": selector, "external_name": service.Spec.ExternalName})
+	stats.Add(statusStats)
+	return res, stats
 }
 
 func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
@@ -547,12 +567,15 @@ func eventResourceWithStats(event *corev1.Event) (core.Resource, redact.Stats) {
 	if status == "" {
 		status = "Unknown"
 	}
-	return finishWithStats(resourceRef("events", event.ObjectMeta), status, event.Reason+": "+event.Message,
+	cleanStatus, statusStats := redact.TextWithStats(status, 100)
+	res, stats := finishWithStats(resourceRef("events", event.ObjectMeta), cleanStatus, event.Reason+": "+event.Message,
 		map[string]any{"created_at": timestamp(event.CreationTimestamp), "reason": event.Reason, "message": event.Message,
 			"count": event.Count, "first_timestamp": timestamp(event.FirstTimestamp), "last_timestamp": timestamp(event.LastTimestamp),
 			"event_time": timestamp(metav1.NewTime(event.EventTime.Time)),
 			"involved_object": map[string]any{"kind": event.InvolvedObject.Kind, "name": event.InvolvedObject.Name,
 				"namespace": event.InvolvedObject.Namespace, "uid": string(event.InvolvedObject.UID)}})
+	stats.Add(statusStats)
+	return res, stats
 }
 
 func nodeResource(node *corev1.Node) core.Resource {
@@ -657,19 +680,23 @@ func daemonSetResourceWithStats(ds *appsv1.DaemonSet) (core.Resource, redact.Sta
 	ready := ds.Status.NumberReady
 	available := ds.Status.NumberAvailable
 	status := "Progressing"
-	if desired == 0 {
-		status = "ScaledToZero"
-	} else if workloadRolloutComplete(
-		ds.Generation,
-		ds.Status.ObservedGeneration,
-		desired,
-		ds.Status.CurrentNumberScheduled,
-		ds.Status.UpdatedNumberScheduled,
-		ready,
-		available,
-		ds.Status.NumberUnavailable,
-	) {
-		status = "Ready"
+	if ds.Status.ObservedGeneration >= ds.Generation {
+		if desired == 0 && ds.Status.NumberMisscheduled == 0 {
+			status = "ScaledToZero"
+		} else if desired > 0 && ds.Status.NumberMisscheduled == 0 && workloadRolloutComplete(
+			ds.Generation,
+			ds.Status.ObservedGeneration,
+			desired,
+			ds.Status.CurrentNumberScheduled,
+			ds.Status.UpdatedNumberScheduled,
+			ready,
+			available,
+			ds.Status.NumberUnavailable,
+		) {
+			status = "Ready"
+		} else if ds.Status.NumberUnavailable > 0 {
+			status = "Degraded"
+		}
 	} else if ds.Status.NumberUnavailable > 0 {
 		status = "Degraded"
 	}

@@ -531,24 +531,50 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 			if cited != "" {
 				facts = append(facts, "At capture, pod `"+InlineCapture(o.Ref.Name)+"` was **"+status+"**."+cited)
 			}
-			// Surface unschedulable or pod-level readiness conditions if present.
+			obsCit := ""
+			for _, c := range inv.Citations {
+				if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+					obsCit = " [" + c.ID + "]"
+					break
+				}
+			}
+			condField := func(cm map[string]any, n int, ptrs [5]string, field string) (string, string) {
+				if n < len(ptrs) {
+					if v, c := find(o.ID, root, ptrs[n]); c != "" {
+						return v, c
+					}
+				}
+				raw, ok := cm[field]
+				if !ok || raw == nil {
+					return "", ""
+				}
+				s := InlineCapture(fmt.Sprint(raw))
+				if s == "" {
+					return "", ""
+				}
+				return s, obsCit
+			}
+			// Surface unschedulable or pod-level readiness conditions across all projected conditions.
 			readyCondSeen := false
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cm, _ := conds[n].(map[string]any)
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
 					if cm == nil {
 						continue
 					}
 					if cm["type"] == "PodScheduled" && cm["status"] == "False" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
-						msg, mc := find(o.ID, root, condMsgPtrs[n])
+						reason, rc := condField(cm, n, condReasonPtrs, "reason")
+						msg, mc := condField(cm, n, condMsgPtrs, "message")
+						if mc == rc {
+							mc = ""
+						}
 						if rc != "" || mc != "" {
 							facts = append(facts, "Scheduling blocked ("+reason+"): "+msg+rc+mc)
 						}
 					}
 					if cm["type"] == "Ready" {
 						readyCondSeen = true
-						cStatus, sc := find(o.ID, root, condStatusPtrs[n])
+						cStatus, sc := condField(cm, n, condStatusPtrs, "status")
 						switch fmt.Sprint(cm["status"]) {
 						case "True":
 							if status == "Running" && sc != "" {
@@ -556,13 +582,19 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 							}
 						case "False", "Unknown":
 							if status == "Running" {
-								reason, rc := find(o.ID, root, condReasonPtrs[n])
-								msg, mc := find(o.ID, root, condMsgPtrs[n])
+								reason, rc := condField(cm, n, condReasonPtrs, "reason")
+								msg, mc := condField(cm, n, condMsgPtrs, "message")
+								if rc == sc {
+									rc = ""
+								}
+								if mc == sc || mc == rc {
+									mc = ""
+								}
 								line := "Pod condition `Ready=" + cStatus + "`" + sc
-								if reason != "" && rc != "" {
+								if reason != "" {
 									line += " (" + reason + ")" + rc
 								}
-								if msg != "" && mc != "" {
+								if msg != "" {
 									line += ": " + msg + mc
 								}
 								facts = append(facts, line+".")
@@ -689,14 +721,38 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					singularKind(o.Ref.Kind), InlineCapture(o.Ref.Name), status, summary, sc, sumc))
 			}
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cStatus, _ := core.ResolveJSONPointer(root, condStatusPtrs[n])
-					cType, _ := core.ResolveJSONPointer(root, condTypePtrs[n])
-					if fmt.Sprint(cStatus) == "False" || fmt.Sprint(cType) == "Failed" || fmt.Sprint(cType) == "ReplicaFailure" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
-						msg, mc := find(o.ID, root, condMsgPtrs[n])
+				obsCit := ""
+				for _, c := range inv.Citations {
+					if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+						obsCit = " [" + c.ID + "]"
+						break
+					}
+				}
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
+					if cm == nil {
+						continue
+					}
+					cStatus := fmt.Sprint(cm["status"])
+					cType := fmt.Sprint(cm["type"])
+					if cStatus == "False" || cType == "Failed" || cType == "ReplicaFailure" {
+						var reason, rc, msg, mc string
+						if n < len(condReasonPtrs) {
+							reason, rc = find(o.ID, root, condReasonPtrs[n])
+							msg, mc = find(o.ID, root, condMsgPtrs[n])
+						} else {
+							if rawR, ok := cm["reason"]; ok && rawR != nil {
+								reason = InlineCapture(fmt.Sprint(rawR))
+								if reason != "" {
+									rc = obsCit
+								}
+							}
+							if rawM, ok := cm["message"]; ok && rawM != nil {
+								msg = InlineCapture(fmt.Sprint(rawM))
+							}
+						}
 						if rc != "" && reason != "" {
-							facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(fmt.Sprint(cType)), reason, msg, rc, mc))
+							facts = append(facts, fmt.Sprintf("Condition %s (%s): %s.%s%s", InlineCapture(cType), reason, msg, rc, mc))
 						}
 					}
 				}
@@ -754,6 +810,12 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 			}
 			if esCov == "unavailable" {
 				facts = append(facts, "EndpointSlices were unavailable; endpoint readiness and counts are unknown.")
+			} else if esCov == "inapplicable" {
+				if extVal, ok := core.ResolveJSONPointer(root, "/external_name"); ok && strings.TrimSpace(fmt.Sprint(extVal)) != "" {
+					facts = append(facts, "ExternalName Service targets `"+InlineCapture(fmt.Sprint(extVal))+"`; EndpointSlices do not apply (live DNS resolution is not tested).")
+				} else {
+					facts = append(facts, "EndpointSlices do not apply to this ExternalName Service.")
+				}
 			}
 			if podsCov == "unavailable" {
 				facts = append(facts, "Selector-matched Pods were unavailable; Pod readiness and port declarations are unknown.")
@@ -771,15 +833,31 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 				facts = append(facts, "Node `"+InlineCapture(o.Ref.Name)+"` is cordoned (`unschedulable=true`)."+uc)
 			}
 			if conds := jsonSliceField(root, "details", "conditions"); len(conds) > 0 {
-				for n := 0; n < min(len(conds), 5); n++ {
-					cm, _ := conds[n].(map[string]any)
+				obsCit := ""
+				for _, c := range inv.Citations {
+					if c.ObservationID == o.ID && c.JSONPointer == "" && c.LineStart == 0 {
+						obsCit = " [" + c.ID + "]"
+						break
+					}
+				}
+				for n, rawCond := range conds {
+					cm, _ := rawCond.(map[string]any)
 					if cm == nil {
 						continue
 					}
 					ct, _ := cm["type"].(string)
 					cs, _ := cm["status"].(string)
 					if (ct == "MemoryPressure" || ct == "DiskPressure" || ct == "PIDPressure" || ct == "NetworkUnavailable") && cs == "True" {
-						reason, rc := find(o.ID, root, condReasonPtrs[n])
+						var reason, rc string
+						if n < len(condReasonPtrs) {
+							reason, rc = find(o.ID, root, condReasonPtrs[n])
+						}
+						if rc == "" {
+							if rawR, ok := cm["reason"]; ok && rawR != nil {
+								reason = InlineCapture(fmt.Sprint(rawR))
+							}
+							rc = obsCit
+						}
 						facts = append(facts, fmt.Sprintf("Node condition `%s=True` (%s).%s", ct, reason, rc))
 					}
 				}
@@ -1128,12 +1206,43 @@ func jsonRefEquals(rootMap map[string]any, target core.ResourceRef) bool {
 	return kind == target.Kind && ns == target.Namespace && name == target.Name && uid == target.UID
 }
 
+func hasNonZeroTerminatedExit(stateAny any) bool {
+	st, _ := stateAny.(map[string]any)
+	if st == nil {
+		return false
+	}
+	term, _ := st["terminated"].(map[string]any)
+	if term == nil {
+		return false
+	}
+	code, ok := term["exit_code"].(float64)
+	return ok && code != 0
+}
+
 func sampledPodHasSignal(podMap map[string]any) bool {
-	if status, _ := podMap["status"].(string); status != "" && status != "Running" && status != "Succeeded" {
+	status, _ := podMap["status"].(string)
+	if status != "" && status != "Running" && status != "Succeeded" {
 		return true
 	}
 	details, _ := podMap["details"].(map[string]any)
 	if details == nil {
+		return false
+	}
+	if status == "Succeeded" {
+		if cs, ok := details["containers"].([]any); ok {
+			for _, raw := range cs {
+				cm, _ := raw.(map[string]any)
+				if cm == nil {
+					continue
+				}
+				if rc, ok := cm["restart_count"].(float64); ok && rc > 0 {
+					return true
+				}
+				if hasNonZeroTerminatedExit(cm["state"]) || hasNonZeroTerminatedExit(cm["last_state"]) {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	if cs, ok := details["containers"].([]any); ok {
@@ -1152,6 +1261,34 @@ func sampledPodHasSignal(podMap map[string]any) bool {
 				}
 			}
 		}
+	}
+	if conds, ok := details["conditions"].([]any); ok && len(conds) > 0 {
+		condStatus := map[string]string{}
+		for _, raw := range conds {
+			cm, _ := raw.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			ct, _ := cm["type"].(string)
+			csVal, _ := cm["status"].(string)
+			if ct != "" {
+				condStatus[ct] = csVal
+			}
+		}
+		if condStatus["Ready"] != "True" {
+			return true
+		}
+		if gates, ok := details["readiness_gates"].([]any); ok {
+			for _, rawGate := range gates {
+				if gType, ok := rawGate.(string); ok && gType != "" {
+					if condStatus[gType] != "True" {
+						return true
+					}
+				}
+			}
+		}
+	} else if gates, ok := details["readiness_gates"].([]any); ok && len(gates) > 0 {
+		return true
 	}
 	return false
 }

@@ -76,7 +76,19 @@ func conservativeCaptureReason(inv *core.Investigation) string {
 		return "A current-log sample contains an explicitly historical diagnostic claim alongside a separate failure message. Showing source-labelled evidence only; the application's annotations do not establish which explanation is true."
 	}
 	assessment := bundle.AssessCapture(inv)
-	if inv.Target.Kind == "pods" && assessment.TargetStatus == "Running" && assessment.PodContainersAllReady && assessment.PodContainersZeroRestart && assessment.PreviousLogsUnavailable && assessment.Identity != bundle.IdentityReplaced {
+	if inv.Target.Kind == "pods" &&
+		assessment.TargetStatus == "Running" &&
+		assessment.PodContainersAllReady &&
+		assessment.PodContainersZeroRestart &&
+		assessment.PreviousLogsUnavailable &&
+		!assessment.WarningEventsFound &&
+		!assessment.LogErrorsFound &&
+		!assessment.DiscardedLogs &&
+		assessment.Identity != bundle.IdentityReplaced &&
+		assessment.Identity != bundle.IdentityUnavailable &&
+		!assessment.IdentityChangedWithError &&
+		assessment.TargetReadyCondStatus != "False" &&
+		assessment.TargetReadyCondStatus != "Unknown" {
 		return "The captured containers are Ready with zero restarts, but previous logs are unavailable. Earlier failure or recovery cannot be established from this capture; showing observations without a model diagnosis."
 	}
 	if assessment.Healthy {

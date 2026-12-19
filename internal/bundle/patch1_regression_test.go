@@ -86,3 +86,81 @@ func TestR03ScopedHealthClaimsAndKindWording(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewR03SixPlusConditionsOnPodAndNode(t *testing.T) {
+	t.Run("Kubernetes 1.29+ Pod with Ready=True at index 5 does not contradict itself", func(t *testing.T) {
+		ref := core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "web-k8s129", UID: "pod-129"}
+		inv := core.NewKindInvestigation("pod", "prod", "apps", ref)
+		inv.AddObservation(core.Observation{
+			Title: "Pod snapshot", Source: "kubernetes/pods", Ref: ref, State: "captured", Format: "json",
+			Payload: `{"ref":{"kind":"pods","namespace":"apps","name":"web-k8s129","uid":"pod-129"},"status":"Running","summary":"Ready 1/1 | restarts 0 | node n1","details":{"readiness_gates":["example.com/lb"],"conditions":[` +
+				`{"type":"PodReadyToStartContainers","status":"True"},` +
+				`{"type":"Initialized","status":"True"},` +
+				`{"type":"ContainersReady","status":"True"},` +
+				`{"type":"PodScheduled","status":"True"},` +
+				`{"type":"example.com/lb","status":"True"},` +
+				`{"type":"Ready","status":"True"}` +
+				`],"containers":[{"name":"web","kind":"regular","ready":true,"restart_count":0}]}}`,
+		})
+		b := Build(inv, "0.3.0-test", false)
+		if !IsHealthyCapture(b.Investigation) {
+			t.Fatalf("Pod with Ready=True at index 5 should be healthy:\n%s", b.SummaryMarkdown)
+		}
+		if strings.Contains(b.SummaryMarkdown, "was not reported") {
+			t.Fatalf("self-contradictory summary emitted Ready not reported when Ready=True was at index 5:\n%s", b.SummaryMarkdown)
+		}
+		if !strings.Contains(b.SummaryMarkdown, "Pod condition `Ready=True`") {
+			t.Fatalf("summary missing Ready=True fact for index 5 condition:\n%s", b.SummaryMarkdown)
+		}
+	})
+
+	t.Run("Pod with Ready=False at index 5 surfaces Ready=False and stays unhealthy", func(t *testing.T) {
+		ref := core.ResourceRef{Kind: "pods", Namespace: "apps", Name: "web-gated", UID: "pod-g6"}
+		inv := core.NewKindInvestigation("pod", "prod", "apps", ref)
+		inv.AddObservation(core.Observation{
+			Title: "Pod snapshot", Source: "kubernetes/pods", Ref: ref, State: "captured", Format: "json",
+			Payload: `{"ref":{"kind":"pods","namespace":"apps","name":"web-gated","uid":"pod-g6"},"status":"Running","summary":"Ready 1/1 | restarts 0 | node n1","details":{"readiness_gates":["example.com/lb"],"conditions":[` +
+				`{"type":"PodReadyToStartContainers","status":"True"},` +
+				`{"type":"Initialized","status":"True"},` +
+				`{"type":"ContainersReady","status":"True"},` +
+				`{"type":"PodScheduled","status":"True"},` +
+				`{"type":"example.com/lb","status":"False"},` +
+				`{"type":"Ready","status":"False","reason":"ReadinessGatesNotReady","message":"lb gate pending"}` +
+				`],"containers":[{"name":"web","kind":"regular","ready":true,"restart_count":0}]}}`,
+		})
+		b := Build(inv, "0.3.0-test", false)
+		if IsHealthyCapture(b.Investigation) {
+			t.Fatalf("Pod with Ready=False at index 5 must not be healthy")
+		}
+		if strings.Contains(b.SummaryMarkdown, "was not reported") {
+			t.Fatalf("summary falsely claimed Ready was not reported:\n%s", b.SummaryMarkdown)
+		}
+		if !strings.Contains(b.SummaryMarkdown, "Pod condition `Ready=False`") || !strings.Contains(b.SummaryMarkdown, "ReadinessGatesNotReady") {
+			t.Fatalf("summary dropped Ready=False condition at index 5:\n%s", b.SummaryMarkdown)
+		}
+	})
+
+	t.Run("Node with >=6 conditions surfaces MemoryPressure=True at index 6", func(t *testing.T) {
+		ref := core.ResourceRef{Kind: "nodes", Name: "npd-node-1", UID: "node-npd-1"}
+		inv := core.NewKindInvestigation("node", "prod", "", ref)
+		inv.AddObservation(core.Observation{
+			Title: "Node snapshot", Source: "kubernetes/nodes", Ref: ref, State: "captured", Format: "json",
+			Payload: `{"ref":{"kind":"nodes","namespace":"","name":"npd-node-1","uid":"node-npd-1"},"status":"Ready","summary":"CPU 4 | memory 16Gi","details":{"unschedulable":false,"conditions":[` +
+				`{"type":"KernelDeadlock","status":"False","reason":"KernelHasNoDeadlock"},` +
+				`{"type":"ReadonlyFilesystem","status":"False","reason":"FilesystemIsNotReadOnly"},` +
+				`{"type":"CorruptDockerOverlay2","status":"False","reason":"NoCorruptDockerOverlay2"},` +
+				`{"type":"FrequentUnregisterNetDevice","status":"False","reason":"NoFrequentUnregisterNetDevice"},` +
+				`{"type":"FrequentKubeletRestart","status":"False","reason":"NoFrequentKubeletRestart"},` +
+				`{"type":"Ready","status":"True","reason":"KubeletReady"},` +
+				`{"type":"MemoryPressure","status":"True","reason":"KubeletHasInsufficientMemory"}` +
+				`]}}`,
+		})
+		b := Build(inv, "0.3.0-test", false)
+		if IsHealthyCapture(b.Investigation) {
+			t.Fatalf("Node with MemoryPressure=True at index 6 must not be healthy")
+		}
+		if !strings.Contains(b.SummaryMarkdown, "Node condition `MemoryPressure=True`") || !strings.Contains(b.SummaryMarkdown, "KubeletHasInsufficientMemory") {
+			t.Fatalf("summary dropped MemoryPressure=True at index 6:\n%s", b.SummaryMarkdown)
+		}
+	})
+}

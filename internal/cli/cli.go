@@ -231,8 +231,9 @@ func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	investigator := agent.New(backend, settings, opts.Demo)
 	workspace := tui.New(ctx, backend, investigator, opts.Demo)
 	if !opts.Demo {
-		workspace.ConfigureNamespaces(namespaceSessionOpener(opts, settings))
 		choices, discoveryErr := kube.ListContexts(opts.Kubeconfig)
+		inCluster := opts.Kubeconfig == "" && opts.Context == "" && backend.ContextName() == "in-cluster" && (discoveryErr != nil || len(choices) == 0)
+		workspace.ConfigureNamespaces(namespaceSessionOpener(opts, settings, inCluster))
 		if discoveryErr == nil {
 			contexts := make([]tui.ContextChoice, 0, len(choices))
 			for _, choice := range choices {
@@ -253,7 +254,7 @@ func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					Current:   choice.Name == backend.ContextName(),
 				})
 			}
-			workspace.ConfigureContexts(contexts, sessionOpener(opts, settings))
+			workspace.ConfigureContexts(contexts, sessionOpener(opts, settings, inCluster))
 		}
 	}
 	defer workspace.Close()
@@ -267,13 +268,16 @@ func RunWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // sessionOpener constructs independent context sessions using the exact
 // effective context and scope requested by the TUI; the TUI owns their lifetime.
-func sessionOpener(opts Options, settings config.ModelSettings) tui.SessionOpener {
+// inCluster is true only when the session started from in-cluster config with
+// no kubeconfig contexts, so a real kubeconfig context literally named
+// "in-cluster" is never rewritten to current-context.
+func sessionOpener(opts Options, settings config.ModelSettings, inCluster bool) tui.SessionOpener {
 	return func(sessionCtx context.Context, req tui.SessionScope) (tui.Session, error) {
 		if err := sessionCtx.Err(); err != nil {
 			return tui.Session{}, err
 		}
 		targetContext := req.Context
-		if targetContext == "in-cluster" && opts.Kubeconfig == "" && opts.Context == "" {
+		if inCluster && targetContext == "in-cluster" {
 			targetContext = ""
 		}
 		var scope kube.ScopeOptions
@@ -303,8 +307,8 @@ func sessionOpener(opts Options, settings config.ModelSettings) tui.SessionOpene
 
 // namespaceSessionOpener constructs an independent session for the active
 // context with a new namespace scope without writing kubeconfig.
-func namespaceSessionOpener(opts Options, settings config.ModelSettings) tui.NamespaceSessionOpener {
-	open := sessionOpener(opts, settings)
+func namespaceSessionOpener(opts Options, settings config.ModelSettings, inCluster bool) tui.NamespaceSessionOpener {
+	open := sessionOpener(opts, settings, inCluster)
 	return func(sessionCtx context.Context, contextName, namespace string, allNamespaces bool) (tui.Session, error) {
 		req := tui.SessionScope{
 			Context:   contextName,

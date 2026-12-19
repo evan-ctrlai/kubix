@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/evan-ctrlai/kubix/internal/core"
+	"github.com/evan-ctrlai/kubix/internal/redact"
 )
 
 const (
@@ -172,8 +174,9 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	c.objectEvents("Service events", actual, namespace, svc.UID)
 
 	// Read Service-filtered EndpointSlices.
-	esSelector := equalitySelectorString(map[string]string{discoveryv1.LabelServiceName: svc.Name})
-	esQuery := fmt.Sprintf("LIST endpointslices namespace=%s label_selector=%s limit=30", namespace, esSelector)
+	esSelectorMap := map[string]string{discoveryv1.LabelServiceName: svc.Name}
+	esSelector := equalitySelectorString(esSelectorMap)
+	esQuery := fmt.Sprintf("LIST endpointslices namespace=%s label_selector=%s limit=30", namespace, redactedEqualitySelectorString(esSelectorMap))
 	esList, esObs := captureRead(c, "Service EndpointSlices", "kubernetes/endpointslices", actual, esQuery, func(ctx context.Context) (*discoveryv1.EndpointSliceList, error) {
 		return b.client.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: esSelector, Limit: 30})
 	})
@@ -198,7 +201,9 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 		}
 		esAgg = aggregateEndpointSlices(matchedSlices)
 		truncated := esList.Continue != "" || len(esList.Items) >= 30
-		if truncated {
+		if svc.Spec.Type == corev1.ServiceTypeExternalName && len(matchedSlices) == 0 && !truncated {
+			esCoverage = coverageInapplicable
+		} else if truncated {
 			esCoverage = coverageSampled
 			c.limit("EndpointSlices list was bounded; additional slices may exist")
 		} else {
@@ -227,11 +232,12 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	podsCoverage := coverageUnavailable
 	var podsCit core.EvidenceCitation
 	if len(svc.Spec.Selector) == 0 {
+		// Selectorless Services (ExternalName or manually managed EndpointSlices)
+		// have no Pod selector; do not record an unavailable error gap.
 		podsCoverage = coverageInapplicable
-		podsCit = c.gap("Selector-matched Pods", "kubernetes/pods", actual, "Match Service selector", "Service has no pod selector; it may use ExternalName or manually managed EndpointSlices")
 	} else {
 		podSelector := equalitySelectorString(svc.Spec.Selector)
-		podQuery := fmt.Sprintf("LIST pods namespace=%s label_selector=%s limit=30", namespace, podSelector)
+		podQuery := fmt.Sprintf("LIST pods namespace=%s label_selector=%s limit=30", namespace, redactedEqualitySelectorString(svc.Spec.Selector))
 		podList, podObs := captureRead(c, "Selector-matched Pods", "kubernetes/pods", actual, podQuery, func(ctx context.Context) (*corev1.PodList, error) {
 			return b.client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: podSelector, Limit: 30})
 		})
@@ -277,7 +283,9 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	sourceObs := map[string]string{
 		"service":        svcCit.ObservationID,
 		"endpointslices": esCit.ObservationID,
-		"pods":           podsCit.ObservationID,
+	}
+	if podsCit.ObservationID != "" {
+		sourceObs["pods"] = podsCit.ObservationID
 	}
 	analysis := analyzeServiceRouting(svc, matchedPods, podsCoverage, esCoverage, esAgg, sourceObs)
 	analysisObs := core.Observation{
@@ -357,6 +365,9 @@ func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage,
 			}
 		}
 	}
+	if svc.Spec.Type == corev1.ServiceTypeExternalName && strings.TrimSpace(svc.Spec.ExternalName) == "" {
+		findings = append(findings, "ExternalName Service has an empty spec.externalName target")
+	}
 	if esCaptured {
 		if esAgg.conflictingDuplicates > 0 {
 			findings = append(findings, fmt.Sprintf("Conflicting duplicate EndpointSlice readiness state observed for %d distinct endpoint(s); readiness is uncertain and treated conservatively as not confirmed ready", esAgg.conflictingDuplicates))
@@ -376,11 +387,16 @@ func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage,
 		}
 	}
 
-	healthy := len(findings) == 0 &&
-		esCaptured &&
-		esAgg.effectiveReady > 0 &&
-		esAgg.conflictingDuplicates == 0 &&
-		(podsCoverage == coverageInapplicable || (podsCaptured && readyPods > 0))
+	healthy := false
+	if svc.Spec.Type == corev1.ServiceTypeExternalName && esCoverage == coverageInapplicable {
+		healthy = len(findings) == 0 && strings.TrimSpace(svc.Spec.ExternalName) != ""
+	} else {
+		healthy = len(findings) == 0 &&
+			esCaptured &&
+			esAgg.effectiveReady > 0 &&
+			esAgg.conflictingDuplicates == 0 &&
+			(podsCoverage == coverageInapplicable || (podsCaptured && readyPods > 0))
+	}
 
 	result := map[string]any{
 		"healthy":                 healthy,
@@ -389,6 +405,10 @@ func analyzeServiceRouting(svc *corev1.Service, pods []corev1.Pod, podsCoverage,
 		"source_observations":     sourceObs,
 		"port_mismatches":         portMismatches,
 		"findings":                findings,
+	}
+	if svc.Spec.Type == corev1.ServiceTypeExternalName {
+		result["service_type"] = string(svc.Spec.Type)
+		result["external_name"] = redact.Text(svc.Spec.ExternalName, 253)
 	}
 	if podsCaptured {
 		result["matched_pods"] = len(pods)

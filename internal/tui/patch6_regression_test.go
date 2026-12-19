@@ -93,6 +93,9 @@ func (b *kindSwitchBackend) ListResources(ctx context.Context, kind, namespace, 
 		}
 		return core.ToolResult{Resources: deps}
 	}
+	if kind == "jobs" {
+		return core.ToolResult{Resources: nil}
+	}
 	return core.ToolResult{Resources: pods}
 }
 func (b *kindSwitchBackend) GetResource(ctx context.Context, kind, namespace, name string) core.ToolResult {
@@ -284,6 +287,22 @@ func TestR13KindSwitchClearsStaleRowsAndBlocksWrongResourceActions(t *testing.T)
 			}
 			if !strings.Contains(m.listNotice, "403") {
 				t.Fatalf("same-kind refresh failure hid error notice: %q", m.listNotice)
+			}
+
+			// Switching to an empty resource kind (0 resources, 0 errors) must NOT stay stuck on "Loading Jobs…".
+			m.openKindMenu()
+			m.kindChoice = 4 // jobs
+			runCommand(t, m, m.chooseKind())
+			if len(m.resources) != 0 || m.selected != nil {
+				t.Fatalf("empty jobs kind expected 0 resources and nil selection, got len=%d sel=%+v", len(m.resources), m.selected)
+			}
+			if strings.Contains(m.detailText, "Loading") || m.detailText != "No resources to inspect." {
+				t.Fatalf("empty resource kind left inspector stuck on loading: detailText=%q", m.detailText)
+			}
+			// Ctrl+R on empty kind must also keep "No resources to inspect.".
+			runCommand(t, m, press(m, "ctrl+r"))
+			if m.detailText != "No resources to inspect." {
+				t.Fatalf("Ctrl+R on empty resource kind left unexpected detailText=%q", m.detailText)
 			}
 		})
 	}

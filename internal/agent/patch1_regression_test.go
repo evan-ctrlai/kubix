@@ -93,4 +93,137 @@ func TestR03ModelDisabledInvestigatorScopedWording(t *testing.T) {
 			t.Fatalf("deployment investigation dropped Available or child restart facts:\n%s", ans.Text)
 		}
 	})
+
+	t.Run("completed job with real PodSucceeded Ready=false child receives healthy job wording", func(t *testing.T) {
+		ref := core.ResourceRef{Kind: "jobs", Namespace: "demo", Name: "migrate-real", UID: "job-real-1"}
+		inv := core.NewKindInvestigation("job", "prod", "demo", ref)
+		inv.AddObservation(core.Observation{
+			Title: "Job snapshot", Source: "kubernetes/jobs", Ref: ref, State: "captured", Format: "json",
+			Payload: `{"ref":{"kind":"jobs","namespace":"demo","name":"migrate-real","uid":"job-real-1"},"status":"Complete","summary":"Succeeded 1/1 | active 0 | failed 0","details":{"completions":1,"active":0,"succeeded":1,"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}`,
+		})
+		jobPods, _ := json.Marshal(map[string]any{
+			"unhealthy_count": 0,
+			"owned_count":     1,
+			"pods": []core.Resource{{
+				Ref:     core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "migrate-real-xyz", UID: "pod-j1"},
+				Status:  "Succeeded",
+				Summary: "Ready 0/1 | restarts 0 | node n1",
+				Details: map[string]any{
+					"containers": []any{map[string]any{
+						"name": "migrate", "kind": "regular", "ready": false, "restart_count": 0,
+						"state": map[string]any{"terminated": map[string]any{"reason": "Completed", "exit_code": 0}},
+					}},
+				},
+			}},
+		})
+		inv.AddObservation(core.Observation{
+			Title: "Job Pods", Source: "kubernetes/pods", Ref: ref, State: "sampled", Format: "json",
+			Payload: string(jobPods),
+		})
+		a := New(&resourceCollectorFixture{fakeBackend: backendFixture(), inv: inv}, config.DefaultModelSettings(), false)
+		ans := a.Investigate(context.Background(), ref, "", nil)
+		if !strings.Contains(ans.Text, "was observed **Complete** with 0 failed attempts at capture time") || !strings.Contains(ans.Text, "Showing captured observations without speculative explanations") {
+			t.Fatalf("completed job with PodSucceeded child lost healthy job wording:\n%s", ans.Text)
+		}
+	})
+}
+
+func TestReviewConservativeCaptureGuardAllowsDiagnosisOnActiveRunningPodFailures(t *testing.T) {
+	basePodObs := func(ref core.ResourceRef, readyCond string) core.Observation {
+		return core.Observation{
+			Title: "Pod snapshot", Source: "kubernetes/pods", Ref: ref, State: "captured", Format: "json",
+			Payload: `{"ref":{"kind":"pods","namespace":"demo","name":"web-1","uid":"pod-1"},"status":"Running","summary":"Ready 1/1 | restarts 0 | node n1","details":{"conditions":[{"type":"Ready","status":"` + readyCond + `"}],"containers":[{"name":"web","kind":"regular","ready":true,"restart_count":0}]}}`,
+		}
+	}
+	prevUnavailable := func(ref core.ResourceRef) core.Observation {
+		return core.Observation{
+			Title: "Previous logs · web", Source: "kubernetes/pods/log", Ref: ref,
+			Query: "GET pod/log namespace=demo name=web-1 uid=pod-1 container=web previous=true",
+			State: "unavailable", Format: "log", Errors: []string{"previous terminated container not found"},
+		}
+	}
+
+	cases := []struct {
+		name         string
+		readyCond    string
+		extraObs     []core.Observation
+		wantSuppress bool
+	}{
+		{
+			name:         "Running Pod with Ready=False readiness gate and unavailable previous logs must NOT suppress diagnosis",
+			readyCond:    "False",
+			wantSuppress: false,
+		},
+		{
+			name:         "Running Pod with Ready=Unknown and unavailable previous logs must NOT suppress diagnosis",
+			readyCond:    "Unknown",
+			wantSuppress: false,
+		},
+		{
+			name:      "Running Pod with active ERROR in current logs and unavailable previous logs must NOT suppress diagnosis",
+			readyCond: "True",
+			extraObs: []core.Observation{{
+				Title: "Current logs · web", Source: "kubernetes/pods/log",
+				Ref:   core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "web-1", UID: "pod-1"},
+				Query: "GET pod/log namespace=demo name=web-1 uid=pod-1 container=web previous=false",
+				State: "sampled", Format: "log", Payload: "FATAL: failed to connect to database",
+			}},
+			wantSuppress: false,
+		},
+		{
+			name:      "Running Pod with Warning event and unavailable previous logs must NOT suppress diagnosis",
+			readyCond: "True",
+			extraObs: []core.Observation{{
+				Title: "Pod events", Source: "kubernetes/events",
+				Ref:     core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "web-1", UID: "pod-1"},
+				State:   "sampled",
+				Format:  "json",
+				Payload: `{"events":[{"status":"Warning","summary":"Unhealthy: readiness probe failed"}]}`,
+			}},
+			wantSuppress: false,
+		},
+		{
+			name:      "Running Pod with unavailable final identity verification must NOT suppress diagnosis",
+			readyCond: "True",
+			extraObs: []core.Observation{{
+				Title: "Pod identity verification", Source: "kubernetes/pods",
+				Ref:    core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "web-1", UID: "pod-1"},
+				State:  "unavailable",
+				Format: "json",
+				Errors: []string{"timeout"},
+			}},
+			wantSuppress: false,
+		},
+		{
+			name:      "clean 0-restart Running Pod with Ready=True and unavailable previous logs still triggers conservative guard",
+			readyCond: "True",
+			extraObs: []core.Observation{{
+				Title: "Pod identity verification", Source: "kubernetes/pods",
+				Ref:     core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "web-1", UID: "pod-1"},
+				State:   "captured",
+				Format:  "json",
+				Payload: `{"expected_uid":"pod-1","observed_uid":"pod-1"}`,
+			}},
+			wantSuppress: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := core.ResourceRef{Kind: "pods", Namespace: "demo", Name: "web-1", UID: "pod-1"}
+			inv := core.NewKindInvestigation("pod", "prod", "demo", ref)
+			inv.AddObservation(basePodObs(ref, tc.readyCond))
+			inv.AddObservation(prevUnavailable(ref))
+			for _, extra := range tc.extraObs {
+				inv.AddObservation(extra)
+			}
+			got := conservativeCaptureReason(inv)
+			if tc.wantSuppress && !strings.Contains(got, "previous logs are unavailable") {
+				t.Fatalf("expected conservative previous-log guard, got %q", got)
+			}
+			if !tc.wantSuppress && got != "" {
+				t.Fatalf("active failure was falsely suppressed by conservativeCaptureReason: %q", got)
+			}
+		})
+	}
 }

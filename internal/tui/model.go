@@ -182,6 +182,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(msg.resources) > 0 || len(msg.errors) == 0 {
 			m.setResources(msg.resources)
 		}
+		if len(m.resources) == 0 && len(msg.errors) == 0 && m.captured == nil {
+			m.setDetail("No resources to inspect.")
+		}
 		m.listNotice = fmt.Sprintf("%d resources · Enter details · l logs", len(m.resources))
 		if msg.limited {
 			m.listNotice = fmt.Sprintf("%d resources · bounded sample; more may exist", len(m.resources))

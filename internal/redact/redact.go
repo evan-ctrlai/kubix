@@ -791,6 +791,12 @@ func hasUnicodeFoldRune(s string) bool {
 	return false
 }
 
+// IsSensitiveKey reports whether a map or label key name indicates a sensitive
+// credential field whose associated value should be redacted.
+func IsSensitiveKey(k string) bool {
+	return isSensitiveKey(k)
+}
+
 func isSensitiveKey(k string) bool {
 	return (hasSensitiveKeyword(k) || hasUnicodeFoldRune(k)) && sensitiveKey.MatchString(k)
 }

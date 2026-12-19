@@ -143,6 +143,10 @@ func (c *captureSession) limit(message string) {
 	var stats redact.Stats
 	message, stats = redact.TextWithStats(message, 1000)
 	c.addRedactStats(stats)
+	c.appendLimitation(message)
+}
+
+func (c *captureSession) appendLimitation(message string) {
 	for _, existing := range c.caseData.Limitations {
 		if existing == message {
 			return
@@ -152,11 +156,21 @@ func (c *captureSession) limit(message string) {
 }
 
 func (c *captureSession) add(observation core.Observation) core.EvidenceCitation {
+	var stats redact.Stats
+	observation.Title, stats = redact.TextWithStats(observation.Title, 200)
+	c.addRedactStats(stats)
+	observation.Query, stats = redact.TextWithStats(observation.Query, 1000)
+	c.addRedactStats(stats)
+	for n, note := range observation.Notes {
+		observation.Notes[n], stats = redact.TextWithStats(note, 1000)
+		c.addRedactStats(stats)
+	}
 	for n, message := range observation.Errors {
-		var stats redact.Stats
 		observation.Errors[n], stats = redact.TextWithStats(message, 1000)
 		c.addRedactStats(stats)
-		c.limit(observation.Title + ": " + observation.Errors[n])
+		// Both Title and Errors[n] were just redacted and counted above; bound the
+		// combined limitation line without double-counting truncations.
+		c.appendLimitation(redact.Text(observation.Title+": "+observation.Errors[n], 1000))
 	}
 	return c.caseData.AddObservation(observation)
 }
@@ -239,9 +253,6 @@ func (c *captureSession) objectEvents(title string, ref core.ResourceRef, namesp
 			skipped++
 			continue
 		}
-		var stats redact.Stats
-		event.Message, stats = redact.TextWithStats(event.Message, 1000)
-		c.addRedactStats(stats)
 		resource, resStats := eventResourceWithStats(&event)
 		c.addRedactStats(resStats)
 		if validRef(resource.Ref) {
@@ -395,7 +406,9 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 		res, stats := cronJobResourceWithStats(obj)
 		c.resourceWithStats(observation, res, stats)
 	default:
-		c.gap("Workload owner", "kubernetes/owners", child, query, "Controller owner kind "+redact.Text(owner.Kind, 80)+" is not collected in this version")
+		cleanKind, kindStats := redact.TextWithStats(owner.Kind, 80)
+		c.addRedactStats(kindStats)
+		c.gap("Workload owner", "kubernetes/owners", child, query, "Controller owner kind "+cleanKind+" is not collected in this version")
 	}
 }
 

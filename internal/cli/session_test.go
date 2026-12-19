@@ -44,7 +44,7 @@ contexts:
 	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	opener := sessionOpener(Options{Kubeconfig: path, AllNamespaces: true}, config.DefaultModelSettings())
+	opener := sessionOpener(Options{Kubeconfig: path, AllNamespaces: true}, config.DefaultModelSettings(), false)
 	first, err := opener(context.Background(), tui.SessionScope{Context: "first", Mode: tui.ScopeContextDefault})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ contexts:
 	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	opener := namespaceSessionOpener(Options{Kubeconfig: path}, config.DefaultModelSettings())
+	opener := namespaceSessionOpener(Options{Kubeconfig: path}, config.DefaultModelSettings(), false)
 	scoped, err := opener(context.Background(), "first", "payments", false)
 	if err != nil {
 		t.Fatalf("explicit namespace failed: %v", err)
@@ -207,7 +207,7 @@ contexts:
 	}
 	workspace := tui.New(context.Background(), initialBackend, agent.New(initialBackend, settings, false), false)
 	defer workspace.Close()
-	workspace.ConfigureNamespaces(namespaceSessionOpener(opts, settings))
+	workspace.ConfigureNamespaces(namespaceSessionOpener(opts, settings, false))
 
 	rawChoices, err := kube.ListContexts(path)
 	if err != nil {
@@ -222,7 +222,7 @@ contexts:
 			Current:   c.Name == initialBackend.ContextName(),
 		})
 	}
-	workspace.ConfigureContexts(choices, sessionOpener(opts, settings))
+	workspace.ConfigureContexts(choices, sessionOpener(opts, settings, false))
 
 	drainCmd := func(cmd tea.Cmd) {
 		for cmd != nil {
@@ -302,5 +302,48 @@ contexts:
 	}
 	if string(after) != fixture {
 		t.Fatal("TUI context/namespace switching modified kubeconfig")
+	}
+}
+
+func TestR06KubeconfigContextLiterallyNamedInClusterIsNotHijacked(t *testing.T) {
+	fixture := `apiVersion: v1
+kind: Config
+current-context: prod
+clusters:
+- name: prod-cluster
+  cluster:
+    server: https://127.0.0.1:1
+- name: incluster-named
+  cluster:
+    server: https://127.0.0.1:2
+contexts:
+- name: prod
+  context:
+    cluster: prod-cluster
+    namespace: prod-ns
+- name: in-cluster
+  context:
+    cluster: incluster-named
+    namespace: ic-ns
+`
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate default KUBECONFIG env with opts.Kubeconfig == "" and opts.Context == "".
+	t.Setenv("KUBECONFIG", path)
+	opener := sessionOpener(Options{}, config.DefaultModelSettings(), false)
+	sess, err := opener(context.Background(), tui.SessionScope{Context: "in-cluster", Mode: tui.ScopeContextDefault})
+	if err != nil {
+		t.Fatalf("opening kubeconfig context literally named in-cluster failed: %v", err)
+	}
+	defer func() {
+		if c, ok := sess.Investigator.(interface{ Close() }); ok {
+			c.Close()
+		}
+	}()
+	if sess.Backend.ContextName() != "in-cluster" || sess.Backend.Namespace() != "ic-ns" {
+		t.Fatalf("context literally named in-cluster was hijacked: got ctx=%q ns=%q, want ctx=in-cluster ns=ic-ns",
+			sess.Backend.ContextName(), sess.Backend.Namespace())
 	}
 }

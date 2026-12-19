@@ -99,12 +99,16 @@ func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, conta
 			if len(logObservation.Errors) == 0 {
 				logObservation.State = "sampled"
 				logObservation.Notes = append(logObservation.Notes, "Sample limited to the last 15 minutes, 100 lines, and 16 KB; older or rotated logs may be absent")
+				var logStats redact.Stats
+				logText := string(logs)
 				if len(logs) > logBytes {
-					logs = logs[:logBytes]
+					logText, _ = redact.TruncateUTF8Bytes(logs, logBytes, "")
+					logStats.Truncations++
 					logObservation.Notes = append(logObservation.Notes, "Server response exceeded the byte limit; extra content was discarded")
 				}
-				var logStats redact.Stats
-				logObservation.Payload, logStats = boundedLogPayloadWithStats(string(logs), &logObservation)
+				var payloadStats redact.Stats
+				logObservation.Payload, payloadStats = boundedLogPayloadWithStats(logText, &logObservation)
+				logStats.Add(payloadStats)
 				c.addRedactStats(logStats)
 				if selectionNote != "" {
 					logObservation.Notes = append(logObservation.Notes, selectionNote)
