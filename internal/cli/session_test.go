@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	corev1 "k8s.io/api/core/v1"
@@ -95,7 +98,34 @@ contexts:
 	}
 }
 
+// The clipboard library chooses its reader at process startup. Give the test
+// binary only a synthetic reader on PATH before it initializes Bubbles.
+func TestNamespaceClipboardScope(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("clipboard reader cannot be isolated via PATH on this platform")
+	}
+	if dir := os.Getenv("KUBIX_TEST_CLIPBOARD"); dir != "" && os.Getenv("PATH") == dir {
+		testSessionScope(t, true)
+		return
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"xclip", "pbpaste"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nprintf %s \"$KUBIX_TEST_PASTE\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "PATH="+dir, "KUBIX_TEST_CLIPBOARD="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("clipboard test: %v\n%s", err, out)
+	}
+}
+
 func TestR06EndToEndCLIAndTUIScopeMatchesPickerAndFirstListWithoutKubeconfigWrites(t *testing.T) {
+	testSessionScope(t, false)
+}
+
+func testSessionScope(t *testing.T, clipboard bool) {
 	var mu sync.Mutex
 	var podListPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +192,9 @@ contexts:
 		{"explicit", Options{Namespace: "billing", NamespaceExplicit: true}, "billing", "/beta/api/v1/namespaces/billing/pods", "/alpha/api/v1/namespaces/billing/pods"},
 		{"all then narrow", Options{AllNamespaces: true}, "all namespaces", "/beta/api/v1/pods", "/alpha/api/v1/namespaces/payments/pods"},
 	} {
+		if clipboard && tc.name != "context default" {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			opts := tc.opts
 			opts.Kubeconfig, opts.Context = path, "alpha"
@@ -202,6 +235,50 @@ contexts:
 				}
 				podListPaths = nil
 			}
+			checkSelection := func(name string) {
+				t.Helper()
+				want, header := "/alpha/api/v1/namespaces/"+name+"/pods", name
+				if name == "*" {
+					want, header = "/alpha/api/v1/pods", "all namespaces"
+				}
+				for _, reopen := range []bool{false, true} {
+					if reopen {
+						key(tea.KeyCtrlK)
+					}
+					checkList(key(tea.KeyEnter), want)
+					if !strings.Contains(ansi.Strip(workspace.View()), "alpha  /  "+header+"  ") {
+						t.Errorf("active header diverged from %q (reopen=%t)", header, reopen)
+					}
+				}
+			}
+			if clipboard {
+				for _, name := range []string{"all", "payments"} {
+					for _, cmd := range key(tea.KeyCtrlN)().(tea.BatchMsg) {
+						workspace.Update(cmd())
+					}
+					key(tea.KeyDown)
+					workspace.Update(textinput.Blink())
+					if !strings.Contains(ansi.Strip(workspace.View()), "> all") {
+						t.Fatal("blink moved the selection off the literal namespace all")
+					}
+					t.Setenv("KUBIX_TEST_PASTE", name)
+					paste := key(tea.KeyCtrlV)
+					if paste == nil {
+						t.Fatal("Ctrl+V returned no clipboard command")
+					}
+					workspace.Update(paste())
+					view := ansi.Strip(workspace.View())
+					if !strings.Contains(view, "› "+name) {
+						t.Fatalf("clipboard did not populate the input with %q", name)
+					}
+					if !strings.Contains(view, "> "+name) {
+						t.Errorf("pasted %q but the exact namespace was not highlighted", name)
+					}
+					checkSelection(name)
+				}
+				checkConfig(atDiscovery)
+				return
+			}
 			if opts.AllNamespaces {
 				for _, late := range []bool{false, true} {
 					for _, pick := range []struct {
@@ -231,17 +308,7 @@ contexts:
 						if !strings.Contains(ansi.Strip(workspace.View()), "> "+pick.want) {
 							t.Errorf("typed %q, down=%t, late=%t: expected highlight on %q", pick.typed, pick.down, late, pick.want)
 						}
-						want, header := "/alpha/api/v1/namespaces/"+pick.want+"/pods", pick.want
-						if pick.want == "*" {
-							want, header = "/alpha/api/v1/pods", "all namespaces"
-						}
-						checkList(key(tea.KeyEnter), want)
-						if !strings.Contains(ansi.Strip(workspace.View()), "alpha  /  "+header+"  ") {
-							t.Errorf("active header diverged from %q", header)
-						}
-						// Reopen the remembered scope without navigating.
-						key(tea.KeyCtrlK)
-						checkList(key(tea.KeyEnter), want)
+						checkSelection(pick.want)
 					}
 				}
 			}

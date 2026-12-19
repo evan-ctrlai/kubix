@@ -481,6 +481,7 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 	}
 
 	facts, owners, events := make([]string, 0, 8), make([]string, 0, 2), make([]string, 0, 2)
+	var deferredCompletions []string
 	for idx, o := range inv.Observations {
 		if o.State != "captured" && o.State != "sampled" {
 			continue
@@ -627,7 +628,7 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 				facts = append(facts, "Pod condition `Ready` was not reported in the captured snapshot; Pod readiness is unknown.")
 			}
 			if containers := jsonSliceField(root, "details", "containers"); len(containers) > 0 {
-				var failures, other []string
+				var failures, other, completed []string
 				for n := range min(len(containers), len(containerPrefixes)) {
 					cm, _ := containers[n].(map[string]any)
 					prefix := containerPrefixes[n]
@@ -676,13 +677,19 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					}
 					if waitReason != "" || (reason != "" && reason != "Completed") || (exit != "" && exit != "0") {
 						failures = append(failures, text+".")
+					} else if exit == "0" && restarts == "0" {
+						completed = append(completed, text+".")
 					} else {
 						other = append(other, text+".")
 					}
 				}
-				// Keep the container allowance independent of Pod status and totals.
+				// Routine completions share the container limit but yield to
+				// diagnostics from other sources, including Node state and logs.
+				const maxContainerFacts = 4
 				diagnostics := append(failures, other...)
-				facts = append(facts, diagnostics[:min(len(diagnostics), 4)]...)
+				n := min(len(diagnostics), maxContainerFacts)
+				facts = append(facts, diagnostics[:n]...)
+				deferredCompletions = append(deferredCompletions, completed[:min(len(completed), maxContainerFacts-n)]...)
 			}
 
 		case o.Source == "kubernetes/pods" && inv.Target.Kind != "pods" && inv.Target.Kind != "nodes" && inv.Target.Kind != "namespace":
@@ -954,6 +961,7 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 	}
 	facts = append(facts, owners...)
 	facts = append(facts, events...)
+	facts = append(facts, deferredCompletions...)
 
 	var out strings.Builder
 	out.Grow(1024)

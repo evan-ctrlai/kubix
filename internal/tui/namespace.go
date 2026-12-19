@@ -188,6 +188,10 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return m.beginSwitch(scope)
 	}
+	return m.updateNamespaceInput(msg)
+}
+
+func (m *Model) updateNamespaceInput(msg tea.Msg) tea.Cmd {
 	prev := m.namespaceInput.Value()
 	var cmd tea.Cmd
 	m.namespaceInput, cmd = m.namespaceInput.Update(msg)
