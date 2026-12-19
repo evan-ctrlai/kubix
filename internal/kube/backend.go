@@ -143,6 +143,11 @@ func invalid(tool, message string) core.ToolResult {
 	return core.ToolResult{Tool: tool, Errors: []string{redact.Text(message, 500)}}
 }
 
+func withErrorSource(result core.ToolResult, ref core.ResourceRef) core.ToolResult {
+	result.ErrorSource = &ref
+	return result
+}
+
 // ListResources preserves the agent's one-page read contract. Continuation
 // handles are only available through the optional ResourcePageReader API.
 func (b *Backend) ListResources(ctx context.Context, kind, namespace, query string, limit int) core.ToolResult {
@@ -374,7 +379,7 @@ func (b *Backend) GetResource(ctx context.Context, kind, namespace, name string)
 		resource = nodeResource(obj)
 	}
 	if !validRef(resource.Ref) || resource.Ref.Name != name || resource.Ref.Namespace != scope {
-		return invalid(tool, "Kubernetes returned a resource with a different identity")
+		return withErrorSource(invalid(tool, "Kubernetes returned a resource with a different identity"), resource.Ref)
 	}
 	return core.ToolResult{Tool: tool, Resources: []core.Resource{resource}}
 }
@@ -402,9 +407,9 @@ func (b *Backend) PodLogs(ctx context.Context, namespace, pod, container string,
 	if err != nil {
 		return failure(tool, err)
 	}
-	resource := podResource(obj)
+	ref := resourceRef("pods", obj.ObjectMeta)
 	if obj.Name != pod || obj.Namespace != scope || obj.UID == "" {
-		return invalid(tool, "pod identity could not be verified; logs were not read")
+		return withErrorSource(invalid(tool, "pod identity could not be verified; logs were not read"), ref)
 	}
 	names := []string{}
 	for _, item := range obj.Spec.Containers {
@@ -423,7 +428,7 @@ func (b *Backend) PodLogs(ctx context.Context, namespace, pod, container string,
 		}
 	}
 	if !found {
-		return invalid(tool, "choose a container from this pod: "+strings.Join(names[:min(len(names), 20)], ", "))
+		return withErrorSource(invalid(tool, "choose a container from this pod: "+strings.Join(names[:min(len(names), 20)], ", ")), ref)
 	}
 	tail, bytesLimit, since := int64(100), int64(logBytes), int64(900)
 	stream, err := b.client.CoreV1().Pods(scope).GetLogs(pod, &corev1.PodLogOptions{
@@ -431,19 +436,20 @@ func (b *Backend) PodLogs(ctx context.Context, namespace, pod, container string,
 		TailLines: &tail, LimitBytes: &bytesLimit, SinceSeconds: &since,
 	}).Stream(ctx)
 	if err != nil {
-		return failure(tool, err)
+		return withErrorSource(failure(tool, err), ref)
 	}
 	logs, readErr := io.ReadAll(io.LimitReader(stream, logBytes+1))
 	_ = stream.Close()
 	if readErr != nil {
-		return failure(tool, readErr)
+		return withErrorSource(failure(tool, readErr), ref)
 	}
 	final, err := b.client.CoreV1().Pods(scope).Get(ctx, pod, metav1.GetOptions{})
 	if err != nil {
-		return failure(tool, err)
+		return withErrorSource(failure(tool, err), ref)
 	}
 	if final.UID != obj.UID || final.Name != obj.Name || final.Namespace != obj.Namespace {
-		return invalid(tool, "pod was replaced during collection; ambiguous log samples were discarded")
+		ref.UID = ""
+		return withErrorSource(invalid(tool, "pod was replaced during collection; ambiguous log samples were discarded"), ref)
 	}
 	bounded, truncated := redact.TruncateUTF8Bytes(logs, logBytes, "")
 	redacted := redact.Text(bounded, -1)
@@ -451,7 +457,7 @@ func (b *Backend) PodLogs(ctx context.Context, namespace, pod, container string,
 		redacted = trimmed
 		truncated = true
 	}
-	return core.ToolResult{Tool: tool, Resources: []core.Resource{resource}, Data: map[string]any{
+	return core.ToolResult{Tool: tool, Resources: []core.Resource{podResource(obj)}, Data: map[string]any{
 		"logs": redacted, "container": container,
 		"previous": previous, "pod_uid": string(obj.UID), "tail_lines": 100,
 		"limit_bytes": logBytes, "since_seconds": 900, "bounded_sample": true,

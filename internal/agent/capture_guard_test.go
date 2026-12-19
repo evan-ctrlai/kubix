@@ -3,11 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/evan-ctrlai/kubix/internal/config"
-	"github.com/evan-ctrlai/kubix/internal/core"
 	"strings"
 	"testing"
+
+	"github.com/evan-ctrlai/kubix/internal/bundle"
+	"github.com/evan-ctrlai/kubix/internal/config"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
+
+func conservativeCaptureReason(inv *core.Investigation) string {
+	return captureGuardReason(inv, bundle.AssessCapture(inv))
+}
 
 type neverSummary struct{ calls int }
 

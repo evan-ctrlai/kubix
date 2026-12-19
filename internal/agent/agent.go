@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -146,7 +147,7 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 	}
 	if _, ok := i.backend.(core.CrashLoopCollector); ok && crashLoopQuestion(question, selected) {
 		if explicit {
-			return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, nil)
+			return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, explicit, nil)
 		}
 		return i.investigateQuestion(ctx, question, selected, onEvent)
 	}
@@ -159,7 +160,7 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 		}
 	}
 	if explicit && selected.Kind == "namespace" {
-		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, nil)
+		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, explicit, nil)
 	}
 	if explicit && selected.Kind != "nodes" && selected.Namespace == "" {
 		msg := "A namespace is required for this target; pass -n <namespace>."
@@ -216,6 +217,22 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 	}
 	calls := 0
 	seen := map[string]bool{}
+	record := func(result core.ToolResult) (string, []string) {
+		evidence = append(evidence, result)
+		for _, resource := range result.Resources {
+			key := resource.Ref.Key()
+			if _, ok := refs[key]; !ok {
+				refs[key] = fmt.Sprintf("R%d", len(refs)+1)
+				order = append(order, key)
+			}
+			resources[key] = resource
+		}
+		output, sent := encodeEvidence(result, refs)
+		for _, id := range sent {
+			visible[id] = true
+		}
+		return output, sent
+	}
 	preseedSelected := func() bool {
 		if selected == nil || !allowedKinds[selected.Kind] || selected.Name == "" || calls >= i.settings.MaxToolCalls {
 			return false
@@ -231,20 +248,7 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 		seen[sig] = true
 		calls++
 		onEvent(fmt.Sprintf("Inspecting selected %s…", oneLineLabel(selected.Name, 80)))
-		result := i.readSelected(ctx, *selected, rawArgs)
-		evidence = append(evidence, result)
-		for _, resource := range result.Resources {
-			key := resource.Ref.Key()
-			if _, ok := refs[key]; !ok {
-				refs[key] = fmt.Sprintf("R%d", len(refs)+1)
-				order = append(order, key)
-			}
-			resources[key] = resource
-		}
-		output, sent := encodeEvidence(result, refs)
-		for _, id := range sent {
-			visible[id] = true
-		}
+		output, sent := record(i.readSelected(ctx, *selected, rawArgs))
 		citeHint := ""
 		if len(sent) > 0 {
 			citeHint = fmt.Sprintf(" Always include the exact citation [%s] in your reply (for example: 'Yes, %s is Running [%s].').", sent[0], oneLineLabel(selected.Name, 80), sent[0])
@@ -269,8 +273,8 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 			if len(evidence[0].Errors) > 0 {
 				return selectedFailure(question, evidence[0])
 			}
-			// Pin follow-up Pod investigations to the identity just read.
-			selected = &evidence[0].Resources[0].Ref
+			ref := evidence[0].Resources[0].Ref
+			selected = &ref
 		}
 	}
 	for modelCall := range i.settings.MaxModelCalls {
@@ -310,8 +314,16 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 				return finish("The model returned no answer. Try a narrower question or check its tool-calling configuration.",
 					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model returned no answer"})
 			}
-			cited := citations(message.Content)
-			for id := range cited {
+			// Reject fabricated citations even beyond the display limit, but
+			// require grounding in the text the operator actually receives.
+			rendered := redact.Text(message.Content, 16000)
+			cited := citations(rendered)
+			allCited := cited
+			if rendered != message.Content {
+				allCited = citations(message.Content)
+				maps.Copy(allCited, cited)
+			}
+			for id := range allCited {
 				if !visible[id] {
 					return finish("The model cited resources it did not retrieve. Its answer was discarded; inspect the evidence and try again.",
 						core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "the model cited resources it did not retrieve"})
@@ -349,8 +361,8 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 				return finish("No Kubernetes evidence was retrieved.\n\n"+strings.Join(lines, "\n"),
 					core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: "no Kubernetes evidence was retrieved", Gaps: gapList})
 			}
-			if len(resources) > 0 && len(cited) == 0 {
-				partGaps := append([]string{"Model omitted citations; showing collected evidence summary"}, gapList...)
+			if len(resources) > 0 && (len(cited) == 0 || (explicit && !cited[refs[selected.Key()]])) {
+				partGaps := append([]string{"Model omitted required citations; showing collected evidence summary"}, gapList...)
 				return finish(uncitedEvidenceSummary(resources, order, refs, evidence),
 					core.OperationOutcome{Status: core.StatusPartial, Usable: true, Gaps: partGaps})
 			}
@@ -379,8 +391,7 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 			calls++
 			function := call.Function
 			if function.Name == "investigate_pod" {
-				result := i.investigateTool(ctx, question, selected, function.Arguments, onEvent, modelCall+1 < i.settings.MaxModelCalls)
-				return result
+				return i.investigateTool(ctx, question, selected, explicit, function.Arguments, onEvent, modelCall+1 < i.settings.MaxModelCalls)
 			}
 			signature := function.Name + canonicalJSON(function.Arguments)
 			var result core.ToolResult
@@ -393,21 +404,17 @@ func (i *Investigator) ask(ctx context.Context, question string, selected *core.
 					name = "unsupported tool"
 				}
 				onEvent(fmt.Sprintf("Reading %s (%d/%d)…", name, calls, i.settings.MaxToolCalls))
-				result = i.execute(ctx, function.Name, function.Arguments)
-			}
-			evidence = append(evidence, result)
-			for _, resource := range result.Resources {
-				key := resource.Ref.Key()
-				if _, ok := refs[key]; !ok {
-					refs[key] = fmt.Sprintf("R%d", len(refs)+1)
-					order = append(order, key)
+				if explicit {
+					var conflict bool
+					result, conflict = i.executeForTarget(ctx, function.Name, function.Arguments, selected)
+					if conflict {
+						return selectedFailure(question, result)
+					}
+				} else {
+					result = i.execute(ctx, function.Name, function.Arguments)
 				}
-				resources[key] = resource
 			}
-			output, sent := encodeEvidence(result, refs)
-			for _, id := range sent {
-				visible[id] = true
-			}
+			output, _ := record(result)
 			messages = append(messages, Message{Role: "tool", ToolCallID: call.ID, Content: output})
 			if ctx.Err() != nil {
 				return timedOut()
@@ -475,16 +482,9 @@ func selectedArgs(selected core.ResourceRef) string {
 }
 
 func (i *Investigator) readSelected(ctx context.Context, selected core.ResourceRef, args string) core.ToolResult {
-	result := i.execute(ctx, "get_resource", args)
+	result, _ := i.executeForTarget(ctx, "get_resource", args, &selected)
 	if len(result.Errors) > 0 {
 		return core.ToolResult{Tool: result.Tool, Errors: result.Errors}
-	}
-	if len(result.Resources) != 1 {
-		return core.ErrorResult(result.Tool, "The selected resource read did not return one exact identity.")
-	}
-	actual := result.Resources[0].Ref
-	if actual.Kind != selected.Kind || actual.Namespace != selected.Namespace || actual.Name != selected.Name || actual.UID == "" || (selected.UID != "" && actual.UID != selected.UID) {
-		return core.ErrorResult(result.Tool, "The selected resource identity changed or could not be verified.")
 	}
 	return result
 }

@@ -62,7 +62,7 @@ func mixedDiagnosticNarrative(o core.Observation) bool {
 // gate requires two diagnostic lines in one current-log source: an explicit
 // historical diagnosis and a separate failure. It does not compare keywords
 // across workloads, streams or unrelated normal cache messages.
-func conservativeCaptureReason(inv *core.Investigation) string {
+func captureGuardReason(inv *core.Investigation, assessment bundle.CaptureAssessment) string {
 	mixed := false
 	for _, o := range inv.Observations {
 		if o.Ref.Kind != inv.Target.Kind || o.Ref.Namespace != inv.Target.Namespace || o.Ref.Name != inv.Target.Name || o.Ref.UID != inv.Target.UID {
@@ -75,7 +75,6 @@ func conservativeCaptureReason(inv *core.Investigation) string {
 	if mixed {
 		return "A current-log sample contains an explicitly historical diagnostic claim alongside a separate failure message. Showing source-labelled evidence only; the application's annotations do not establish which explanation is true."
 	}
-	assessment := bundle.AssessCapture(inv)
 	if inv.Target.Kind == "pods" &&
 		assessment.TargetStatus == "Running" &&
 		assessment.PodContainers.AllReady() &&

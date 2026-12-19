@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,6 +180,134 @@ func TestAskExplicitTargetWithoutPronoun(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout.String(), name) || strings.Contains(stdout.String(), "checkout") {
 			t.Fatalf("target=%s exit=%d stdout=%q stderr=%q", target, code, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestAskTargetPinsModelFollowUps(t *testing.T) {
+	t.Setenv("KUBIX_MODEL_API_KEY", "")
+	const catalog = "pod/catalog-5c8f7-m4q2n"
+	const checkout = `{"namespace":"demo","pod":"checkout-7d9b6-x2k9p"}`
+	const logs = `{"namespace":"demo","pod":"worker","container":"app"}`
+	for _, tc := range []struct {
+		name, target, tool, arguments string
+		followUpUIDs                  []string
+		container                     string
+		want                          core.OperationStatus
+	}{
+		{"redirect", catalog, "investigate_pod", checkout, nil, "", core.StatusFailed},
+		{"different namespace", catalog, "investigate_pod", `{"namespace":"other","pod":"catalog-5c8f7-m4q2n"}`, nil, "", core.StatusFailed},
+		{"non-Pod target", "deploy/catalog", "investigate_pod", checkout, nil, "", core.StatusFailed},
+		{"replacement", "pod/worker", "get_pod_logs", logs, []string{"replacement", "replacement"}, "app", core.StatusFailed},
+		{"container changed", "pod/worker", "get_pod_logs", logs, []string{"replacement"}, "replacement-only", core.StatusFailed},
+		{"missing UID", "pod/worker", "get_pod_logs", logs, []string{""}, "app", core.StatusFailed},
+		{"replaced during logs", "pod/worker", "get_pod_logs", logs, []string{"original", "replacement"}, "app", core.StatusFailed},
+		{"changed before capture", "pod/worker", "investigate_pod", logs, []string{"replacement"}, "app", core.StatusFailed},
+		{"changed during capture", "pod/worker", "investigate_pod", logs, []string{"original", "replacement"}, "app", core.StatusFailed},
+		{"same UID", "pod/worker", "get_pod_logs", logs, []string{"original", "original"}, "app", core.StatusCompleted},
+		{"denied", "pod/worker", "get_pod_logs", logs, []string{"denied"}, "app", core.StatusPartial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, gets, samples atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/chat/completions":
+					body, _ := io.ReadAll(r.Body)
+					if bytes.Contains(body, []byte("replacement-only")) || bytes.Contains(body, []byte("OTHER_INSTANCE")) {
+						t.Error("replacement data reached model")
+					}
+					if calls.Add(1) == 1 {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":%q,"arguments":%q}}]}}]}`, tc.tool, tc.arguments)
+						return
+					}
+					if tc.want == core.StatusCompleted && !bytes.Contains(body, []byte("ORIGINAL_LOG")) {
+						t.Error("verified logs missing from model input")
+					}
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Pod evidence [R1]."}}]}`)
+				case "/api/v1/namespaces/demo/pods/worker":
+					uid, container := "original", "app"
+					if n := int(gets.Add(1)) - 2; n >= 0 {
+						if n >= len(tc.followUpUIDs) {
+							t.Error("unexpected extra Pod GET")
+							http.NotFound(w, r)
+							return
+						}
+						uid, container = tc.followUpUIDs[n], tc.container
+						if uid == "denied" {
+							w.WriteHeader(http.StatusForbidden)
+							fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+							return
+						}
+					}
+					fmt.Fprintf(w, `{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"demo","name":"worker","uid":%q},"spec":{"containers":[{"name":%q}]}}`, uid, container)
+				case "/api/v1/namespaces/demo/events":
+					fmt.Fprint(w, `{"apiVersion":"v1","kind":"EventList","items":[]}`)
+				case "/api/v1/namespaces/demo/pods/worker/log":
+					samples.Add(1)
+					if tc.want == core.StatusCompleted {
+						fmt.Fprint(w, "ORIGINAL_LOG")
+					} else {
+						fmt.Fprint(w, "OTHER_INSTANCE")
+					}
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			args := []string{"ask", "--model-url", srv.URL, "--model", "test", "--target", tc.target, "--format", "json"}
+			if tc.followUpUIDs != nil {
+				path := filepath.Join(t.TempDir(), "config")
+				config := fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"test","contexts":[{"name":"test","context":{"cluster":"local","namespace":"demo"}}],"clusters":[{"name":"local","cluster":{"server":%q}}]}`, srv.URL)
+				if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--kubeconfig", path, "--context", "test")
+			} else {
+				args = append(args, "--demo")
+			}
+			var stdout, stderr bytes.Buffer
+			code := Run(append(args, "show status"), &stdout, &stderr)
+			var got struct {
+				Answer        string
+				Outcome       core.OperationOutcome
+				Investigation *core.Investigation
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("exit=%d stderr=%s err=%v", code, stderr.String(), err)
+			}
+			if tc.followUpUIDs != nil && int(gets.Load()) != 1+len(tc.followUpUIDs) {
+				t.Fatalf("expected prefetch followed by %v, got %d GETs", tc.followUpUIDs, gets.Load())
+			}
+			if tc.tool == "get_pod_logs" && int(samples.Load()) != len(tc.followUpUIDs)-1 {
+				t.Fatalf("unexpected log reads: %d", samples.Load())
+			}
+			if tc.want != core.StatusFailed {
+				if code != 0 || got.Outcome.Status != tc.want || !got.Outcome.Usable || !strings.Contains(got.Answer, "[R1]") || calls.Load() != 2 {
+					t.Fatalf("grounded answer lost: exit=%d outcome=%+v answer=%s", code, got.Outcome, got.Answer)
+				}
+				return
+			}
+			if code != 1 || got.Outcome.Usable || got.Outcome.Status != core.StatusFailed || calls.Load() != 1 || got.Investigation != nil {
+				t.Errorf("exit=%d status=%s usable=%t calls=%d", code, got.Outcome.Status, got.Outcome.Usable, calls.Load())
+			}
+			for _, forbidden := range []string{"OTHER_INSTANCE", "replacement-only", "checkout-7d9b6-x2k9p", "[R2]", `"uid": "replacement"`, "[E1]"} {
+				if strings.Contains(stdout.String()+stderr.String(), forbidden) {
+					t.Errorf("substituted evidence in output: %q", forbidden)
+				}
+			}
+			calls.Store(0)
+			gets.Store(0)
+			out := filepath.Join(t.TempDir(), "answer.json")
+			if err := os.WriteFile(out, []byte("previous"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stdout.Reset()
+			code = Run(append(args, "--out", out, "show status"), &stdout, &stderr)
+			if data, err := os.ReadFile(out); err != nil || code != 1 || stdout.Len() != 0 || string(data) != "previous" {
+				t.Errorf("exit=%d previous answer preserved=%t err=%v", code, string(data) == "previous", err)
+			}
+		})
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (i *Investigator) Investigate(ctx context.Context, target core.ResourceRef,
 	if target.Kind == "pods" {
 		prompt = "Investigate this selected pod using its captured state and logs. Do not assume that it is restarting or that any earlier failure occurred."
 	}
-	return i.collectAndSummarize(ctx, prompt, target, container, onEvent, true, nil)
+	return i.collectAndSummarize(ctx, prompt, target, container, onEvent, true, false, nil)
 }
 
 func (i *Investigator) investigateQuestion(ctx context.Context, question string, selected *core.ResourceRef, onEvent func(string)) core.Answer {
@@ -70,7 +71,7 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 	// Only a wholly contextual question may skip discovery. A pronoun in a
 	// later sentence must never override an explicitly named different workload.
 	if selected != nil && selected.Kind == "pods" && selectedPattern.MatchString(q) && len(words) == 0 {
-		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, nil)
+		return i.collectAndSummarize(ctx, question, *selected, "", onEvent, true, false, nil)
 	}
 	onEvent("Finding the pod to investigate…")
 	result := i.execute(ctx, "list_resources", `{"kind":"pods","limit":100}`)
@@ -118,23 +119,25 @@ func (i *Investigator) investigateQuestion(ctx context.Context, question string,
 	if result.Data["limited"] == true || result.Data["truncated"] == true {
 		limitations = append(limitations, "Target discovery examined one bounded page; other matching pods may exist. Select a precise pod if this is not the intended target.")
 	}
-	return i.collectAndSummarize(ctx, question, matches[0].Ref, "", onEvent, true, limitations)
+	return i.collectAndSummarize(ctx, question, matches[0].Ref, "", onEvent, true, false, limitations)
 }
 
-func (i *Investigator) investigateTool(ctx context.Context, question string, selected *core.ResourceRef, raw string, onEvent func(string), allowModel bool) core.Answer {
+func (i *Investigator) investigateTool(ctx context.Context, question string, selected *core.ResourceRef, explicit bool, raw string, onEvent func(string), allowModel bool) core.Answer {
 	args, err := decodeArguments("investigate_pod", raw)
 	if err != nil {
 		msg := "The model requested invalid investigation arguments. Select a pod and press i to investigate it."
 		return core.Answer{Question: SanitizeQuestion(question), Text: msg, Outcome: core.OperationOutcome{Status: core.StatusFailed, Usable: false, Message: msg}}
 	}
 	target := core.ResourceRef{Kind: "pods", Namespace: args.namespace, Name: args.name}
-	if selected != nil && selected.Kind == target.Kind && selected.Namespace == target.Namespace && selected.Name == target.Name {
-		target.UID = selected.UID
+	if selected != nil && sameResource(*selected, target) {
+		target = *selected
+	} else if explicit {
+		return selectedFailure(question, core.ErrorResult("investigate_pod", "The model requested a different investigation target."))
 	}
-	return i.collectAndSummarize(ctx, question, target, args.container, onEvent, allowModel, nil)
+	return i.collectAndSummarize(ctx, question, target, args.container, onEvent, allowModel, explicit, nil)
 }
 
-func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel bool, limitations []string) core.Answer {
+func (i *Investigator) collectAndSummarize(ctx context.Context, question string, target core.ResourceRef, container string, onEvent func(string), allowModel, explicit bool, limitations []string) core.Answer {
 	question = SanitizeQuestion(question)
 	resourceCollector, hasResourceCollector := i.backend.(core.ResourceCollector)
 	crashCollector, hasCrashCollector := i.backend.(core.CrashLoopCollector)
@@ -179,6 +182,11 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 	if inv.FinishedAt.IsZero() {
 		inv.FinishedAt = time.Now().UTC()
 	}
+	assessment := bundle.AssessCapture(inv)
+	if explicit && ctx.Err() == nil && (assessment.Identity == bundle.IdentityReplaced ||
+		!sameResource(inv.Target, target) || (target.UID != "" && inv.Target.UID != target.UID)) {
+		return selectedFailure(question, core.ErrorResult("get_resource", "The selected resource identity changed during investigation."))
+	}
 	addFocusedCitations(inv)
 	invOutcome := core.EvaluateInvestigationOutcome(inv)
 	if ctx.Err() != nil {
@@ -197,7 +205,7 @@ func (i *Investigator) collectAndSummarize(ctx context.Context, question string,
 		return core.Answer{Question: question, Text: text, Resources: inv.Resources, Investigation: inv, Outcome: outcome}
 	}
 	fallback := deterministicInvestigation(inv)
-	if reason := conservativeCaptureReason(inv); reason != "" {
+	if reason := captureGuardReason(inv, assessment); reason != "" {
 		return finish(reason+"\n\n"+fallback, invOutcome)
 	}
 	if i.model == nil || !allowModel {
@@ -332,8 +340,12 @@ func encodeInvestigation(inv *core.Investigation) (string, map[string]bool) {
 		if len(o.Errors) > 0 {
 			source["errors"] = o.Errors
 		}
-		if len(o.Notes) > 0 {
-			source["notes"] = o.Notes
+		notes := o.Notes
+		if n := slices.Index(notes, core.MorePagesNote); n >= 0 && strings.Contains(gap, core.MorePagesNote) {
+			notes = slices.Concat(notes[:n], notes[n+1:])
+		}
+		if len(notes) > 0 {
+			source["notes"] = notes
 		}
 		if gap != "" && len(o.Errors) == 0 {
 			source["gap"] = gap

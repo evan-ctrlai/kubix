@@ -38,8 +38,12 @@ type ContainerTotals struct {
 	Restarts                                       int64
 }
 
+func (t ContainerTotals) Missing() int {
+	return t.Expected - t.Reported
+}
+
 func (t ContainerTotals) Complete() bool {
-	return t.Expected > 0 && t.Expected == t.Reported
+	return t.Expected > 0 && t.Missing() == 0
 }
 
 func (t ContainerTotals) AllReady() bool {

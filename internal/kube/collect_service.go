@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -59,10 +60,15 @@ func (a endpointAggregate) addReadiness(fields map[string]any) {
 	fields["counting_unit"] = "address_type + address + port/protocol"
 }
 
+type namedPort struct {
+	name     string
+	protocol corev1.Protocol
+}
+
 type servicePodSample struct {
 	matched, ready  int
 	portNumbers     map[int32]bool
-	portNames       map[string]bool
+	portNames       map[namedPort]bool
 	portsIncomplete bool
 }
 
@@ -75,12 +81,20 @@ func (s *servicePodSample) observe(pod *corev1.Pod, projected core.Resource) {
 		s.portsIncomplete = true
 		return
 	}
-	for _, container := range pod.Spec.Containers {
-		for _, port := range container.Ports {
+	addPorts := func(ports []corev1.ContainerPort) {
+		for _, port := range ports {
 			s.portNumbers[port.ContainerPort] = true
 			if port.Name != "" {
-				s.portNames[port.Name] = true
+				s.portNames[namedPort{port.Name, cmp.Or(port.Protocol, corev1.ProtocolTCP)}] = true
 			}
+		}
+	}
+	for _, c := range pod.Spec.Containers {
+		addPorts(c.Ports)
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			addPorts(c.Ports)
 		}
 	}
 }
@@ -258,7 +272,7 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	// Read selector-matched Pods (unless selectorless).
 	pods := servicePodSample{
 		portNumbers:     make(map[int32]bool),
-		portNames:       make(map[string]bool),
+		portNames:       make(map[namedPort]bool),
 		portsIncomplete: retainedSvc.Details["ports"] == nil || retainedSvc.Details["ports_truncated"] == true,
 	}
 	podsCoverage := coverageUnavailable
@@ -328,6 +342,9 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 		State:  "captured",
 		Format: "json",
 	}
+	if pods.matched > 0 && len(svc.Spec.Ports) > 0 {
+		analysisObs.Notes = []string{"Port declarations cover regular containers and init containers with restartPolicy Always. Named targets require matching protocols. Numeric targets can accept traffic without a declared port."}
+	}
 	analysisObs.Payload = c.json(analysis, &analysisObs)
 	c.add(analysisObs)
 
@@ -375,11 +392,11 @@ func analyzeServiceRouting(svc *corev1.Service, pods servicePodSample, podsCover
 		} else if pods.matched > 0 {
 			portMismatches = pods.targetPortMismatches(svc.Spec.Ports, podsCoverage)
 			for _, mm := range portMismatches {
+				finding := fmt.Sprintf("Service port %v targets %v. %s", mm["service_port"], mm["target_port"], mm["reason"])
 				if podsCoverage == coverageSampled {
-					findings = append(findings, fmt.Sprintf("Service port %v targets %v, which was not declared on any container in the inspected bounded Pod sample (unseen Pods outside this page may satisfy it)", mm["service_port"], mm["target_port"]))
-				} else {
-					findings = append(findings, fmt.Sprintf("Service port %v targets %v, which is not declared on any matching Pod container", mm["service_port"], mm["target_port"]))
+					finding += " (unseen Pods outside this page may satisfy it)"
 				}
+				findings = append(findings, finding)
 			}
 		}
 	}
@@ -440,20 +457,21 @@ func analyzeServiceRouting(svc *corev1.Service, pods servicePodSample, podsCover
 }
 
 func (pods servicePodSample) targetPortMismatches(svcPorts []corev1.ServicePort, scope string) []map[string]any {
-	scopeSuffix := "any matching Pod container"
+	scopeSuffix := "any eligible container in the matching Pods"
 	if scope == coverageSampled {
-		scopeSuffix = "any container in the inspected bounded Pod sample"
+		scopeSuffix = "any eligible container in the inspected bounded Pod sample"
 	}
 	mismatches := []map[string]any{}
 	for _, sp := range svcPorts {
 		tp := sp.TargetPort
 		if tp.Type == intstr.String && tp.StrVal != "" {
-			if !pods.portNames[tp.StrVal] {
+			protocol := cmp.Or(sp.Protocol, corev1.ProtocolTCP)
+			if !pods.portNames[namedPort{tp.StrVal, protocol}] {
 				mismatches = append(mismatches, map[string]any{
 					"service_port": sp.Port,
-					"target_port":  tp.StrVal,
+					"target_port":  redact.Text(tp.StrVal, 63),
 					"scope":        scope,
-					"reason":       "named targetPort is not declared on " + scopeSuffix,
+					"reason":       fmt.Sprintf("The named targetPort is not declared for %s on %s", redact.Text(string(protocol), 63), scopeSuffix),
 				})
 			}
 			continue
@@ -468,7 +486,7 @@ func (pods servicePodSample) targetPortMismatches(svcPorts []corev1.ServicePort,
 				"service_port": sp.Port,
 				"target_port":  strconv.Itoa(int(portNum)),
 				"scope":        scope,
-				"reason":       "numeric targetPort is not declared on " + scopeSuffix,
+				"reason":       "The numeric targetPort is not declared on " + scopeSuffix,
 			})
 		}
 	}

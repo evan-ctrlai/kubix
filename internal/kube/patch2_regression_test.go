@@ -35,7 +35,7 @@ func assertAllRenderedCitationsResolve(t *testing.T, inv *core.Investigation, te
 	}
 }
 
-func TestR02ServiceCoverageAndUnreadableSources(t *testing.T) {
+func healthyServiceFixture() (*corev1.Service, *corev1.Pod, *discoveryv1.EndpointSlice) {
 	readyTrue := true
 	baseSvc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "apps", UID: "svc-1", ResourceVersion: "1"},
@@ -63,6 +63,99 @@ func TestR02ServiceCoverageAndUnreadableSources(t *testing.T) {
 		Ports:       []discoveryv1.EndpointPort{{Port: &port8080, Protocol: &protoTCP}},
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.5"}, Conditions: discoveryv1.EndpointConditions{Ready: &readyTrue}}},
 	}
+	return baseSvc, healthyPod, healthySlice
+}
+
+func TestServiceTargetPortEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		regular, init, ports int
+		oneShot, udp, absent bool
+		mismatch, clipped    bool
+	}{
+		{name: "native sidecar", regular: 1, init: 1, ports: 1},
+		{name: "one-shot init", regular: 1, init: 1, ports: 1, oneShot: true, mismatch: true},
+		{name: "sidecar protocol mismatch", regular: 1, init: 1, ports: 1, udp: true, mismatch: true},
+		{name: "regular protocol mismatch", regular: 1, ports: 1, udp: true, mismatch: true},
+		{name: "missing name", regular: 1, ports: 1, absent: true, mismatch: true},
+		{name: "last visible declaration", regular: 20, init: 10, ports: 20},
+		{name: "sidecar port cap", regular: 1, init: 1, ports: 21, clipped: true},
+		{name: "regular group cap", regular: 21, ports: 1, clipped: true},
+		{name: "init group cap", regular: 1, init: 21, ports: 1, clipped: true},
+		{name: "combined cap", regular: 20, init: 11, ports: 1, clipped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, pod, slice := healthyServiceFixture()
+			containers := func(n int, prefix string) ([]corev1.Container, []corev1.ContainerStatus) {
+				specs, states := make([]corev1.Container, n), make([]corev1.ContainerStatus, n)
+				for i := range n {
+					specs[i].Name = fmt.Sprintf("%s-%d", prefix, i)
+					states[i] = corev1.ContainerStatus{Name: specs[i].Name, Ready: true}
+				}
+				return specs, states
+			}
+			pod.Spec.Containers, pod.Status.ContainerStatuses = containers(tc.regular, "app")
+			pod.Spec.InitContainers, pod.Status.InitContainerStatuses = containers(tc.init, "init")
+			target := &pod.Spec.Containers[tc.regular-1]
+			if tc.init > 0 {
+				target = &pod.Spec.InitContainers[tc.init-1]
+				if !tc.oneShot {
+					target.RestartPolicy = ptr(corev1.ContainerRestartPolicyAlways)
+				}
+			}
+			for i := range tc.ports {
+				target.Ports = append(target.Ports, corev1.ContainerPort{ContainerPort: int32(8081 - tc.ports + i), Protocol: corev1.ProtocolTCP})
+			}
+			if !tc.absent {
+				target.Ports[tc.ports-1].Name = "http-port"
+			}
+			if tc.udp {
+				target.Ports[tc.ports-1].Protocol = corev1.ProtocolUDP
+			}
+			api := fake.NewClientset(svc, pod, slice)
+			inv := NewWithClient(api, "test", "apps").CollectInvestigation(t.Context(), resourceRef("services", svc.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			page := findObservation(t, b.Investigation, "Selector-matched Pods")
+			analysis := findObservation(t, b.Investigation, "Service routing analysis")
+			md := bundle.RenderMarkdown(b, false)
+			mismatch, _ := core.JSONPointerValue(analysis.Payload, "/port_mismatches/0/target_port")
+			if (mismatch == "http-port") != tc.mismatch || strings.Contains(md, "not declared") != tc.mismatch {
+				t.Errorf("wrong target port conclusion: %s\n%s", analysis.Payload, b.SummaryMarkdown)
+			}
+			if !inv.Outcome.Usable || (inv.Outcome.Status == core.StatusPartial) != tc.clipped ||
+				strings.Contains(md, "Target ports could not be checked") != tc.clipped || strings.Contains(analysis.Payload, "not declared") != tc.mismatch {
+				t.Errorf("outcome=%+v analysis=%s", inv.Outcome, analysis.Payload)
+			}
+			coverage, _ := core.JSONPointerValue(analysis.Payload, "/pods_coverage")
+			truncated, _ := core.JSONPointerValue(page.Payload, "/truncated")
+			if coverage != "complete" || truncated != tc.clipped || !strings.Contains(md, "1 selector-matched Pod(s)") ||
+				!strings.Contains(md, "1 Ready") || !strings.Contains(md, "1/1 effectively ready") {
+				t.Errorf("API coverage=%v truncated=%v\n%s", coverage, truncated, b.SummaryMarkdown)
+			}
+			if tc.init > 0 && !tc.oneShot && !tc.clipped {
+				policy, _ := core.JSONPointerValue(page.Payload, fmt.Sprintf("/pods/0/details/containers/%d/restart_policy", tc.regular+tc.init-1))
+				if policy != "Always" {
+					t.Errorf("missing native sidecar restart policy in Pod evidence")
+				}
+			}
+			assertAllRenderedCitationsResolve(t, b.Investigation, md)
+		})
+	}
+	t.Run("untrusted port names and protocols", func(t *testing.T) {
+		svc, pod, slice := healthyServiceFixture()
+		svc.Spec.Ports[0].TargetPort = intstr.FromString("token=target-canary")
+		svc.Spec.Ports[0].Protocol = "password=protocol-canary"
+		api := fake.NewClientset(svc, pod, slice)
+		inv := NewWithClient(api, "test", "apps").CollectInvestigation(t.Context(), resourceRef("services", svc.ObjectMeta), "", nil)
+		analysis := findObservation(t, inv, "Service routing analysis")
+		if strings.Contains(analysis.Payload, "canary") || !strings.Contains(analysis.Payload, "not declared") {
+			t.Errorf("unsafe or missing port comparison: %s", analysis.Payload)
+		}
+	})
+}
+
+func TestR02ServiceCoverageAndUnreadableSources(t *testing.T) {
+	baseSvc, healthyPod, healthySlice := healthyServiceFixture()
 
 	for _, tc := range []struct {
 		kind, title, ready, derived string

@@ -82,8 +82,7 @@ func (i *Investigator) investigateServiceRouting(ctx context.Context, question s
 	}
 	scopeNote := ""
 	finish := func(note string, outcome core.OperationOutcome) core.Answer {
-		text := collectedEvidenceSummary(resources, order, refs, evidence, target != "")
-		text = strings.Replace(text, "The model did not cite its retrieved resources. Its answer was discarded.", "Read-only routing inspection of the selected Service. No model diagnosis was requested.", 1)
+		text := "Read-only routing inspection of the selected Service. No model diagnosis was requested.\n\n" + collectedEvidenceSummary(resources, order, refs, evidence, target != "")
 		if scopeNote != "" {
 			text += "\n\n" + scopeNote
 		}

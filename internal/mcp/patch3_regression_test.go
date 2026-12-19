@@ -50,6 +50,58 @@ func TestMCPNamespaceRetainedEvidence(t *testing.T) {
 	}
 }
 
+func TestEventCitationPageCoverage(t *testing.T) {
+	for _, more := range []bool{true, false} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "apps", UID: "pod"}}
+		api := fake.NewClientset(pod)
+		events := &corev1.EventList{}
+		if more {
+			events.Continue = "opaque"
+			events.Items = []corev1.Event{{
+				ObjectMeta:     metav1.ObjectMeta{Name: "scheduled", Namespace: "apps", UID: "event"},
+				InvolvedObject: corev1.ObjectReference{UID: pod.UID}, Type: "Normal", Reason: "Scheduled", Message: "assigned",
+			}}
+		}
+		api.PrependReactor("list", "events", func(ktesting.Action) (bool, runtime.Object, error) { return true, events, nil })
+		srv := NewServer(kube.NewWithClient(api, "lab", "apps"), "test", false, 10*time.Second)
+		_, envelope := decodeToolTextJSON(t, srv.callToolGuarded(t.Context(), "kubix_collect_bundle", json.RawMessage(`{"kind":"pod","name":"app","format":"json"}`)))
+		id, _ := envelope["investigation_id"].(string)
+		inv := srv.lookupInvestigation(id)
+		if inv == nil {
+			t.Fatalf("bundle unavailable: %v", envelope)
+		}
+		before, _ := json.Marshal(inv)
+		reads := len(api.Actions())
+		want := map[string]any{"/warning_count": float64(0)}
+		if more {
+			want["/events/0/summary"] = "Scheduled: assigned"
+		}
+		for _, c := range inv.Citations {
+			expected, match := want[c.JSONPointer]
+			if !match {
+				continue
+			}
+			o, _, ok := inv.ResolveCitation(c.ID)
+			if !ok || o.Title != "Pod events" {
+				continue
+			}
+			args, _ := json.Marshal(map[string]string{"investigation_id": id, "citation_id": c.ID})
+			text, result := decodeToolTextJSON(t, srv.callToolGuarded(t.Context(), "kubix_read_citation", args))
+			const warning = "additional API results were not inspected"
+			_, gap := o.RetainedEvidence()
+			if result["excerpt"] != expected || strings.Contains(gap, warning) != more ||
+				strings.Count(strings.ToLower(text), strings.ToLower(warning)) != strings.Count(gap, warning) {
+				t.Errorf("%s more=%t: expected %v with gap %q, got %v and %v", c.JSONPointer, more, expected, gap, result["excerpt"], result["observation"])
+			}
+			delete(want, c.JSONPointer)
+		}
+		after, _ := json.Marshal(srv.lookupInvestigation(id))
+		if len(want) != 0 || reads != len(api.Actions()) || string(before) != string(after) {
+			t.Fatalf("unresolved=%v, extra reads=%d, cache changed=%t", want, len(api.Actions())-reads, string(before) != string(after))
+		}
+	}
+}
+
 func TestR11MCPCollectTypedOutcomes(t *testing.T) {
 	t.Run("missing demo deployment returns isError true", func(t *testing.T) {
 		srv := NewServer(demo.New(), "0.3.0-test", true, 10*time.Second)

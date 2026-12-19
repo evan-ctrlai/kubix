@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -22,7 +23,6 @@ type namespaceEntry struct {
 	label         string
 	namespace     string
 	allNamespaces bool
-	custom        bool
 }
 
 func newNamespaceInput() textinput.Model {
@@ -88,6 +88,7 @@ func (m *Model) handleNamespaceList(msg namespaceListMsg) {
 	if msg.generation != m.namespaceGeneration || !m.namespaceMenu {
 		return
 	}
+	before := m.namespaceEntries()
 	m.namespaceLoading = false
 	m.namespaceChoices = append([]string(nil), msg.names...)
 	m.namespaceLimited = msg.limited
@@ -96,9 +97,11 @@ func (m *Model) handleNamespaceList(msg namespaceListMsg) {
 	} else if msg.limited {
 		m.namespaceNotice = fmt.Sprintf("Showing first %d namespaces (bounded); type any namespace directly", len(msg.names))
 	}
-	entries := m.namespaceEntries()
-	if m.namespaceChoice >= len(entries) {
-		m.namespaceChoice = max(0, len(entries)-1)
+	if i := m.namespaceChoice; i >= 0 && i < len(before) {
+		// Discovery may reorder rows. A missing selection must be chosen again.
+		m.namespaceChoice = slices.IndexFunc(m.namespaceEntries(), func(e namespaceEntry) bool {
+			return e.namespace == before[i].namespace && e.allNamespaces == before[i].allNamespaces
+		})
 	}
 }
 
@@ -120,7 +123,9 @@ func (m *Model) namespaceEntries() []namespaceEntry {
 	typed := strings.TrimSpace(m.namespaceInput.Value())
 	lower := strings.ToLower(typed)
 	entries := []namespaceEntry{}
-	exact := false
+	if typed != "" && typed != "*" {
+		entries = append(entries, namespaceEntry{label: fmt.Sprintf("Use namespace %q", typed), namespace: typed})
+	}
 	if lower == "" || lower == "*" || strings.Contains("all namespaces", lower) {
 		label := "* (all namespaces)"
 		if m.backend.Namespace() == "" {
@@ -132,18 +137,15 @@ func (m *Model) namespaceEntries() []namespaceEntry {
 		if lower != "" && !strings.Contains(strings.ToLower(name), lower) {
 			continue
 		}
-		if name == typed {
-			exact = true
-		}
 		label := name
 		if name == m.backend.Namespace() {
 			label += " (current)"
 		}
+		if name == typed {
+			entries[0].label = label
+			continue
+		}
 		entries = append(entries, namespaceEntry{label: label, namespace: name})
-	}
-	if typed != "" && typed != "*" && !exact {
-		custom := namespaceEntry{label: fmt.Sprintf("Use namespace %q", typed), namespace: typed, custom: true}
-		entries = append([]namespaceEntry{custom}, entries...)
 	}
 	return entries
 }
@@ -163,7 +165,7 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 	switch key {
 	case "up":
 		if len(entries) > 0 {
-			m.namespaceChoice = (m.namespaceChoice + len(entries) - 1) % len(entries)
+			m.namespaceChoice = (max(0, m.namespaceChoice) + len(entries) - 1) % len(entries)
 		}
 		return nil
 	case "down":
@@ -172,10 +174,10 @@ func (m *Model) namespaceKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case "enter":
-		if len(entries) == 0 {
+		if m.namespaceChoice < 0 || m.namespaceChoice >= len(entries) {
 			return nil
 		}
-		choice := entries[min(m.namespaceChoice, len(entries)-1)]
+		choice := entries[m.namespaceChoice]
 		if !choice.allNamespaces && !validNamespaceLabel(choice.namespace) {
 			m.namespaceNotice = "Invalid namespace: use lowercase letters, digits, and '-' (1–63 chars)"
 			return nil
@@ -217,6 +219,9 @@ func (m *Model) namespaceMenuView() string {
 		lines = append(lines, "Loading namespaces (bounded)…")
 	} else if m.namespaceNotice != "" {
 		lines = append(lines, oneLine(m.namespaceNotice, maxLine))
+	}
+	if m.namespaceChoice < 0 {
+		lines = append(lines, "Selection no longer listed. Choose a namespace.")
 	}
 	entries := m.namespaceEntries()
 	maxRows := 7

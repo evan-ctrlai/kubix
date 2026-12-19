@@ -67,6 +67,18 @@ func TestInvestigationEncodingSharesMetadataAndPreservesCapture(t *testing.T) {
 	}
 }
 
+func TestInvestigationEncodingReportsContinuationOnce(t *testing.T) {
+	inv := captureFixture().inv
+	inv.AddObservation(core.Observation{Title: "Pod events", Source: "kubernetes/events", State: "sampled",
+		Notes: []string{"bounded event list", core.MorePagesNote}, Format: "json",
+		Payload: `{"warning_count":0,"more_pages":true,"omitted_count":1}`})
+	addFocusedCitations(inv)
+	encoded, _ := encodeInvestigation(inv)
+	if strings.Count(encoded, core.MorePagesNote) != 1 || !strings.Contains(encoded, "bounded event list") || !strings.Contains(encoded, "1 item(s) omitted") {
+		t.Fatalf("expected both gaps and a single continuation warning, got %d warnings", strings.Count(encoded, core.MorePagesNote))
+	}
+}
+
 func TestInvestigationEncodingRetainsWholeTargetWithoutFocusedTargets(t *testing.T) {
 	b := captureFixture()
 	whole := b.inv.AddObservation(core.Observation{Title: "Other captured detail", State: "captured", Format: "json", Payload: `{"other":{"value":"exact full capture"}}`})

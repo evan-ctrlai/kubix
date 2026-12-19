@@ -117,7 +117,9 @@ func TestR06EndToEndCLIAndTUIScopeMatchesPickerAndFirstListWithoutKubeconfigWrit
 			_ = json.NewEncoder(w).Encode(&corev1.NamespaceList{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "NamespaceList"},
 				Items: []corev1.Namespace{
+					{ObjectMeta: metav1.ObjectMeta{Name: "all"}},
 					{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "dev-payments"}},
 					{ObjectMeta: metav1.ObjectMeta{Name: "payments"}},
 					{ObjectMeta: metav1.ObjectMeta{Name: "billing"}},
 				},
@@ -201,12 +203,47 @@ contexts:
 				podListPaths = nil
 			}
 			if opts.AllNamespaces {
-				// Finish the namespace discovery batch before typing a narrower scope.
-				for _, cmd := range key(tea.KeyCtrlN)().(tea.BatchMsg) {
-					workspace.Update(cmd())
+				for _, late := range []bool{false, true} {
+					for _, pick := range []struct {
+						typed, want string
+						down        bool
+					}{
+						{"all", "all", false},
+						{"all", "*", true},
+						{"*", "*", false},
+						{"payments", "dev-payments", true},
+						{"payments", "payments", false},
+					} {
+						discovery := key(tea.KeyCtrlN)().(tea.BatchMsg)
+						typeName := func() { workspace.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(pick.typed)}) }
+						if late {
+							typeName()
+						}
+						for _, cmd := range discovery {
+							workspace.Update(cmd())
+						}
+						if !late {
+							typeName()
+						}
+						if pick.down {
+							key(tea.KeyDown)
+						}
+						if !strings.Contains(ansi.Strip(workspace.View()), "> "+pick.want) {
+							t.Errorf("typed %q, down=%t, late=%t: expected highlight on %q", pick.typed, pick.down, late, pick.want)
+						}
+						want, header := "/alpha/api/v1/namespaces/"+pick.want+"/pods", pick.want
+						if pick.want == "*" {
+							want, header = "/alpha/api/v1/pods", "all namespaces"
+						}
+						checkList(key(tea.KeyEnter), want)
+						if !strings.Contains(ansi.Strip(workspace.View()), "alpha  /  "+header+"  ") {
+							t.Errorf("active header diverged from %q", header)
+						}
+						// Reopen the remembered scope without navigating.
+						key(tea.KeyCtrlK)
+						checkList(key(tea.KeyEnter), want)
+					}
 				}
-				workspace.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("payments")})
-				checkList(key(tea.KeyEnter), tc.alphaPath)
 			}
 			key(tea.KeyCtrlK)
 			checkList(key(tea.KeyEnter), tc.alphaPath)

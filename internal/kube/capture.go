@@ -213,17 +213,25 @@ func (c *captureSession) page(o *core.Observation, key string, rows []core.Resou
 	}
 	if more {
 		fields["more_pages"] = true
+		// Standalone citations carry observation metadata, not the full page.
+		o.Notes = append(o.Notes, core.MorePagesNote)
 	}
-	missingStatuses := 0
+	// Ranked samples count statuses before selecting rows. Other pages
+	// project every inspected row before the byte limit is applied.
+	missingStatuses, counted := fields["missing_container_statuses"].(int)
 	for _, r := range rows {
 		truncated, missing := core.ResourceDetailGaps(r.Details)
 		if truncated {
 			fields["details_truncated"] = true
 		}
-		missingStatuses += missing
+		if !counted {
+			missingStatuses += missing
+		}
 	}
 	if missingStatuses > 0 {
 		fields["missing_container_statuses"] = missingStatuses
+	} else {
+		delete(fields, "missing_container_statuses")
 	}
 	encode := func(n int) ([]byte, error) {
 		fields[key] = rows[:n]

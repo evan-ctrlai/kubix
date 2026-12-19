@@ -318,12 +318,15 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		return
 	}
 	var healthy, unhealthy []*corev1.Pod
+	missingStatuses := 0
 	for i := range min(len(podList.Items), 50) {
 		item := &podList.Items[i]
 		if !isOwnedByUID(item.ObjectMeta, ownerUID) || item.Namespace != namespace {
 			continue
 		}
-		if isPodHealthy(item) {
+		containers := inspectPodContainers(item)
+		missingStatuses += containers.Missing()
+		if containers.healthy(item) {
 			healthy = append(healthy, item)
 		} else {
 			unhealthy = append(unhealthy, item)
@@ -342,8 +345,9 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 	obs.ResourceVersion = podList.ResourceVersion
 	more := podList.Continue != "" || len(podList.Items) > 50
 	retained := c.page(&obs, "pods", sample, len(owned), more, map[string]any{
-		"owned_count":     len(owned),
-		"unhealthy_count": len(unhealthy),
+		"owned_count":                len(owned),
+		"unhealthy_count":            len(unhealthy),
+		"missing_container_statuses": missingStatuses,
 	})
 	for _, r := range retained {
 		c.addResource(r)
@@ -455,10 +459,6 @@ func podConditionTrue(conditions []corev1.PodCondition, condType corev1.PodCondi
 		}
 	}
 	return false
-}
-
-func isPodHealthy(pod *corev1.Pod) bool {
-	return pod != nil && inspectPodContainers(pod).healthy(pod)
 }
 
 func (containers podContainers) healthy(pod *corev1.Pod) bool {

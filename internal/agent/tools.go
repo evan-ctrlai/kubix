@@ -46,25 +46,31 @@ func allowedTool(name string) bool {
 	return name == "list_resources" || name == "get_resource" || name == "get_pod_logs" || name == "investigate_pod"
 }
 
-func (i *Investigator) execute(ctx context.Context, name, arguments string) (result core.ToolResult) {
-	result.Tool = name
+func (i *Investigator) execute(ctx context.Context, name, raw string) core.ToolResult {
+	result, _ := i.executeForTarget(ctx, name, raw, nil)
+	return result
+}
+
+// A conflicting identity ends the whole request. Ordinary tool errors remain
+// evidence gaps, so a denied contextual read need not discard valid evidence.
+func (i *Investigator) executeForTarget(ctx context.Context, name, raw string, target *core.ResourceRef) (result core.ToolResult, conflict bool) {
 	if !allowedTool(name) {
-		return core.ToolResult{Tool: "rejected", Errors: []string{"Unknown tool; only list_resources, get_resource and get_pod_logs are allowed"}}
+		return core.ErrorResult("rejected", "Unknown tool; only list_resources, get_resource and get_pod_logs are allowed"), false
 	}
 	defer func() {
 		if recover() != nil {
 			result = core.ToolResult{Tool: name, Errors: []string{"Kubernetes read failed; check access and cluster connectivity"}}
 		}
 	}()
-	args, err := decodeArguments(name, arguments)
+	args, err := decodeArguments(name, raw)
 	if err != nil {
-		return core.ToolResult{Tool: name, Errors: []string{"Invalid tool arguments"}}
+		return core.ErrorResult(name, "Invalid tool arguments"), false
 	}
 	if ctx.Err() != nil {
-		return core.ToolResult{Tool: name, Errors: []string{"Investigation cancelled or timed out"}}
+		return core.ErrorResult(name, "Investigation cancelled or timed out"), false
 	}
 	if args.kind != "nodes" && i.backend.Namespace() != "" && args.namespace != "" && args.namespace != i.backend.Namespace() {
-		return core.ToolResult{Tool: name, Errors: []string{"Namespace outside the configured scope"}}
+		return core.ErrorResult(name, "Namespace outside the configured scope"), false
 	}
 	switch name {
 	case "list_resources":
@@ -74,9 +80,12 @@ func (i *Investigator) execute(ctx context.Context, name, arguments string) (res
 	case "get_pod_logs":
 		result = i.backend.PodLogs(ctx, args.namespace, args.name, args.container, args.previous)
 	case "investigate_pod":
-		return core.ToolResult{Tool: name, Errors: []string{"Investigation capture must run through the investigator workflow"}}
+		return core.ErrorResult(name, "Investigation capture must run through the investigator workflow"), false
 	}
 	result.Tool = name
+	if target != nil && !args.matchesTarget(*target, result, i.backend.Namespace()) {
+		return core.ErrorResult(name, "The selected resource identity changed or could not be verified."), true
+	}
 	for n := range result.Resources {
 		r := &result.Resources[n]
 		r.Status = redact.Text(r.Status, 16000)
@@ -87,13 +96,48 @@ func (i *Investigator) execute(ctx context.Context, name, arguments string) (res
 	for n := range result.Errors {
 		result.Errors[n] = redact.Text(result.Errors[n], 16000)
 	}
-	return result
+	return result, false
 }
 
 type arguments struct {
 	kind, namespace, query, name, container string
 	limit                                   int
 	previous                                bool
+}
+
+func sameResource(a, b core.ResourceRef) bool {
+	return a.Kind == b.Kind && a.Namespace == b.Namespace && a.Name == b.Name
+}
+
+func (a arguments) matchesTarget(target core.ResourceRef, result core.ToolResult, namespace string) bool {
+	if result.Tool == "list_resources" {
+		for _, r := range result.Resources {
+			if sameResource(r.Ref, target) && r.Ref.UID != target.UID {
+				return false
+			}
+		}
+		return true
+	}
+	if result.Tool == "get_pod_logs" {
+		a.kind = "pods"
+	}
+	if a.kind == "nodes" {
+		a.namespace = ""
+	} else if a.namespace == "" {
+		a.namespace = namespace
+	}
+	requested := core.ResourceRef{Kind: a.kind, Namespace: a.namespace, Name: a.name}
+	if sameResource(requested, target) {
+		requested.UID = target.UID
+	}
+	matches := func(ref core.ResourceRef) bool {
+		return sameResource(ref, requested) && ref.UID != "" && (requested.UID == "" || ref.UID == requested.UID)
+	}
+	if len(result.Errors) > 0 && len(result.Resources) == 0 && len(result.Data) == 0 {
+		return result.ErrorSource == nil || matches(*result.ErrorSource)
+	}
+	return len(result.Resources) == 1 && matches(result.Resources[0].Ref) &&
+		(result.Tool != "get_pod_logs" || result.Data["pod_uid"] == result.Resources[0].Ref.UID)
 }
 
 func decodeArguments(name, raw string) (arguments, error) {

@@ -210,6 +210,10 @@ func TestCollectServiceTargetPortMismatch(t *testing.T) {
 	b := NewWithClient(api, "test", "apps")
 	inv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "services", Namespace: "apps", Name: "orders", UID: "svc-1"}, "", nil)
 
+	pods := findObservation(t, inv, "Selector-matched Pods")
+	if missing, _ := core.JSONPointerValue(pods.Payload, "/missing_container_statuses"); missing != float64(1) {
+		t.Errorf("missing statuses in Service Pod sample = %v, want 1", missing)
+	}
 	analysisObs := findObservation(t, inv, "Service routing analysis")
 	if !strings.Contains(analysisObs.Payload, "9090") || !strings.Contains(analysisObs.Payload, `"healthy":false`) {
 		t.Fatalf("expected targetPort 9090 mismatch in routing analysis: %s", analysisObs.Payload)
@@ -243,6 +247,11 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 	}
 
 	api := fake.NewClientset(node, evicted, warnEv)
+	outside := evicted.DeepCopy()
+	outside.Namespace, outside.Name, outside.UID = "other", "outside", "other-id"
+	api.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, &corev1.PodList{Items: []corev1.Pod{*outside, *evicted}}, nil
+	})
 	b := NewWithClient(api, "test", "apps")
 
 	nodeInv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "nodes", Name: "worker-1", UID: "node-1"}, "", nil)
@@ -258,6 +267,9 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 		}
 		for _, o := range inv.Observations {
 			if o.Source == "kubernetes/pods" {
+				if strings.Contains(o.Payload, "outside") {
+					t.Error("out-of-scope Pod in " + o.Title)
+				}
 				missing, _ := core.JSONPointerValue(o.Payload, "/missing_container_statuses")
 				truncated, _ := core.JSONPointerValue(o.Payload, "/truncated")
 				if missing != float64(1) || truncated != false {
@@ -276,6 +288,76 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(nsBundle.SummaryMarkdown, "Namespace incident snapshot") {
 		t.Fatalf("unexpected namespace summary:\n%s", nsBundle.SummaryMarkdown)
+	}
+}
+
+func TestPodSummaryCitesRestartsAndFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reverse bool
+		other   int
+		reason  string
+	}{
+		{"app first", false, 0, "OOMKilled"},
+		{"sidecar first", true, 0, "OOMKilled"},
+		{"after six restart counts", false, 6, "OOMKilled"},
+		{"exit 137 alone", false, 0, "Error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "apps", UID: "pod-id"}}
+			pod.Status.Phase = corev1.PodRunning
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			for i := 0; i < tc.other; i++ {
+				name := fmt.Sprintf("helper-%d", i)
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
+				pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: name, Ready: true, RestartCount: 1})
+			}
+			app, sidecar := tc.other, tc.other+1
+			names := []string{"app", "sidecar"}
+			if tc.reverse {
+				app, sidecar = sidecar, app
+				names[0], names[1] = names[1], names[0]
+			}
+			for _, name := range names {
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
+			}
+			pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses,
+				corev1.ContainerStatus{Name: "app", Ready: true, RestartCount: 1, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}},
+				corev1.ContainerStatus{Name: "sidecar", Ready: true, RestartCount: 3, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: tc.reason, ExitCode: 137}}})
+			inv := NewWithClient(fake.NewClientset(pod), "lab", "apps").CollectInvestigation(context.Background(), resourceRef("pods", pod.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			md := bundle.RenderMarkdown(b, false)
+			snapshot := findObservation(t, b.Investigation, "Pod snapshot")
+			check := func(pointer, label, claim string, want any) {
+				t.Helper()
+				for _, c := range b.Investigation.Citations {
+					if c.ObservationID != snapshot.ID || c.JSONPointer != pointer {
+						continue
+					}
+					o, ref, ok := b.Investigation.ResolveCitation(c.ID)
+					value, found := core.JSONPointerValue(o.Payload, ref.JSONPointer)
+					if pointer == "/details/container_status" {
+						value, found = core.ResolveJSONPointer(value, "/restarts")
+					}
+					if !ok || !found || value != want {
+						t.Fatalf("citation %s resolved to %v, want %v", pointer, value, want)
+					}
+					for _, line := range strings.Split(md, "\n") {
+						if strings.Contains(line, label) && strings.Contains(line, claim+" ["+c.ID+"]") {
+							return
+						}
+					}
+				}
+				t.Fatalf("missing cited %s on %s line (%s):\n%s", claim, label, pointer, b.SummaryMarkdown)
+			}
+			check("/details/container_status", fmt.Sprintf("%d restarts reported", 4+tc.other), "ready.", float64(4+tc.other))
+			check(fmt.Sprintf("/details/containers/%d/last_state/terminated/exit_code", app), "Container `app`", "(exit 1)", float64(1))
+			check(fmt.Sprintf("/details/containers/%d/last_state/terminated/reason", sidecar), "Container `sidecar`", tc.reason, tc.reason)
+			check(fmt.Sprintf("/details/containers/%d/last_state/terminated/exit_code", sidecar), "Container `sidecar`", "(exit 137)", float64(137))
+			if tc.reason != "OOMKilled" && strings.Contains(md, "OOMKilled") {
+				t.Fatalf("inferred OOM from exit 137: %s", md)
+			}
+		})
 	}
 }
 
@@ -488,6 +570,9 @@ func TestEventPageRetention(t *testing.T) {
 			b := bundle.Build(inv, "test", false)
 			o := findObservation(t, b.Investigation, title)
 			md := bundle.RenderMarkdown(b, false)
+			if strings.Contains(strings.ToLower(strings.Join(o.Notes, " ")), "additional api results") || strings.Contains(md, "additional API results") {
+				t.Error("detail loss or an empty page reported as uninspected API results")
+			}
 			var got struct {
 				Events   []core.Resource
 				Warnings *int `json:"warning_count"`
@@ -513,6 +598,86 @@ func TestEventPageRetention(t *testing.T) {
 			}
 			t.Fatalf("warning claim did not cite its count: %s", md)
 		})
+	}
+}
+
+func isPodHealthy(pod *corev1.Pod) bool {
+	return pod != nil && inspectPodContainers(pod).healthy(pod)
+}
+
+func TestMissingStatusesBeforePodDetailLimits(t *testing.T) {
+	for _, scope := range []struct {
+		kind, title, rows string
+		limit             int
+	}{
+		{"namespace", "Namespace Pods", "unhealthy_pods", 20},
+		{"jobs", "Job Pods", "pods", 10},
+	} {
+		for _, tc := range []struct {
+			name                                string
+			reportFirst, extraContainers, large bool
+			missing                             int
+		}{
+			{name: "all missing", missing: scope.limit + 1},
+			{name: "only omitted Pod missing", reportFirst: true, missing: 1},
+			{name: "regular and init missing", reportFirst: true, extraContainers: true, missing: 3},
+			{name: "byte limit", reportFirst: true, extraContainers: true, large: true, missing: 3},
+		} {
+			t.Run(scope.kind+"/"+tc.name, func(t *testing.T) {
+				job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "batch", UID: "job"}}
+				list := &corev1.PodList{}
+				if tc.large {
+					list.Continue = "unseen"
+				}
+				for i := 0; i <= scope.limit; i++ {
+					name := fmt.Sprintf("pending-%02d", i)
+					p := corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps", UID: types.UID(name),
+							OwnerReferences: []metav1.OwnerReference{ownerRef("batch/v1", "Job", "batch", "job")}},
+						Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+						Status: corev1.PodStatus{Phase: corev1.PodPending},
+					}
+					if tc.reportFirst && i < scope.limit {
+						p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", RestartCount: 1}}
+					}
+					if tc.extraContainers && i == scope.limit {
+						p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: "worker"})
+						p.Spec.InitContainers = []corev1.Container{{Name: "setup"}}
+					}
+					if tc.large {
+						p.Status.Message = strings.Repeat("&", 1900)
+					}
+					list.Items = append(list.Items, p)
+				}
+				// A server returning extra rows must not inflate the in-scope count.
+				outside := list.Items[scope.limit].DeepCopy()
+				outside.Namespace = "elsewhere"
+				list.Items = append(list.Items, *outside)
+				if scope.kind == "jobs" {
+					outside.Namespace, outside.OwnerReferences = "apps", nil
+					list.Items = append(list.Items, *outside)
+				}
+				api := fake.NewClientset(job)
+				api.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) { return true, list, nil })
+				target := core.ResourceRef{Kind: scope.kind, Namespace: "apps", Name: "batch"}
+				inv := NewWithClient(api, "lab", "apps").CollectInvestigation(context.Background(), target, "", nil)
+				o := findObservation(t, inv, scope.title)
+				value, gap := o.RetainedEvidence()
+				page, _ := value.(map[string]any)
+				rows, _ := page[scope.rows].([]any)
+				total, retained := scope.limit+1, len(rows)
+				if page["unhealthy_count"] != float64(total) || page["missing_container_statuses"] != float64(tc.missing) ||
+					!strings.Contains(gap, fmt.Sprintf("missing container statuses: %d", tc.missing)) {
+					t.Errorf("unhealthy=%v missing=%v, want %d and %d, gap=%s", page["unhealthy_count"], page["missing_container_statuses"], total, tc.missing, gap)
+				}
+				if retained == 0 || (retained < scope.limit) != tc.large || page["retained_count"] != float64(retained) ||
+					page["omitted_count"] != float64(total-retained) || (page["more_pages"] == true) != tc.large || (page["byte_limit"] != nil) != tc.large ||
+					len(o.Payload) > observationByteLimit || strings.Contains(o.Payload, fmt.Sprintf("pending-%02d", scope.limit)) ||
+					!inv.Outcome.Usable || inv.Outcome.Status != core.StatusPartial {
+					t.Errorf("unexpected page: retained=%d omitted=%v bytes=%d gap=%s outcome=%+v", retained, page["omitted_count"], len(o.Payload), gap, inv.Outcome)
+				}
+			})
+		}
 	}
 }
 

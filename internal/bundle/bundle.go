@@ -627,7 +627,8 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 				facts = append(facts, "Pod condition `Ready` was not reported in the captured snapshot; Pod readiness is unknown.")
 			}
 			if containers := jsonSliceField(root, "details", "containers"); len(containers) > 0 {
-				for n := 0; n < min(len(containers), 8); n++ {
+				var failures, other []string
+				for n := range min(len(containers), len(containerPrefixes)) {
 					cm, _ := containers[n].(map[string]any)
 					prefix := containerPrefixes[n]
 					var name, cKind any
@@ -673,11 +674,15 @@ func deterministicSummaryParsed(inv *core.Investigation, parsed []parsedObservat
 					if (reason == "OOMKilled" || exit == "137") && memCit != "" {
 						text += "; memory limit: " + memLimit + memCit
 					}
-					facts = append(facts, text+".")
-					if len(facts) >= 4 {
-						break
+					if waitReason != "" || (reason != "" && reason != "Completed") || (exit != "" && exit != "0") {
+						failures = append(failures, text+".")
+					} else {
+						other = append(other, text+".")
 					}
 				}
+				// Keep the container allowance independent of Pod status and totals.
+				diagnostics := append(failures, other...)
+				facts = append(facts, diagnostics[:min(len(diagnostics), 4)]...)
 			}
 
 		case o.Source == "kubernetes/pods" && inv.Target.Kind != "pods" && inv.Target.Kind != "nodes" && inv.Target.Kind != "namespace":

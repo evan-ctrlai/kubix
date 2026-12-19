@@ -45,7 +45,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			restarts int64
 		}
 		unhealthyRaw := make([]rankedPod, 0, min(len(podList.Items), 32))
-		healthyCount := 0
+		healthyCount, missingStatuses := 0, 0
 		for i := range min(len(podList.Items), 100) {
 			item := &podList.Items[i]
 			if scope != "" && item.Namespace != scope {
@@ -56,6 +56,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 				healthyCount++
 				continue
 			}
+			missingStatuses += containers.Missing()
 			unhealthyRaw = append(unhealthyRaw, rankedPod{
 				pod:      item,
 				severity: podSeverity(item),
@@ -81,10 +82,11 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		podObs.ResourceVersion = podList.ResourceVersion
 		more := podList.Continue != "" || len(podList.Items) > 100
 		retained := c.page(&podObs, "unhealthy_pods", unhealthy, len(unhealthyRaw), more, map[string]any{
-			"total_sampled":   min(len(podList.Items), 100),
-			"fetched_count":   healthyCount + len(unhealthyRaw),
-			"healthy_count":   healthyCount,
-			"unhealthy_count": len(unhealthyRaw),
+			"total_sampled":              min(len(podList.Items), 100),
+			"fetched_count":              healthyCount + len(unhealthyRaw),
+			"healthy_count":              healthyCount,
+			"unhealthy_count":            len(unhealthyRaw),
+			"missing_container_statuses": missingStatuses,
 		})
 		for _, r := range retained {
 			c.addResource(r)

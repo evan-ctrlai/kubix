@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -83,16 +84,21 @@ type podContainers struct {
 	crash, oom, lastOOM, failedExit, portsTruncated bool
 }
 
+func containerDetailLimits(spec *corev1.PodSpec) (int, int) {
+	regular := min(len(spec.Containers), maxContainersPerGroup, maxContainerDetails)
+	return regular, min(len(spec.InitContainers), maxContainersPerGroup, maxContainerDetails-regular)
+}
+
 func inspectPodContainers(pod *corev1.Pod) podContainers {
 	var result podContainers
-	inspect := func(specs []corev1.Container, statuses []corev1.ContainerStatus, init bool) map[string]*corev1.ContainerStatus {
+	inspect := func(specs []corev1.Container, statuses []corev1.ContainerStatus, limit int, init bool) map[string]*corev1.ContainerStatus {
 		byName := make(map[string]*corev1.ContainerStatus, len(statuses))
 		for i := range statuses {
 			byName[statuses[i].Name] = &statuses[i]
 		}
 		result.Expected += len(specs)
 		for i, c := range specs {
-			if !init && (len(c.Ports) > maxProjectedPorts || (i >= maxContainersPerGroup && len(c.Ports) > 0)) {
+			if len(c.Ports) > maxProjectedPorts || (i >= limit && len(c.Ports) > 0) {
 				result.portsTruncated = true
 			}
 			state := byName[c.Name]
@@ -126,14 +132,16 @@ func inspectPodContainers(pod *corev1.Pod) podContainers {
 		}
 		return byName
 	}
-	result.regular = inspect(pod.Spec.Containers, pod.Status.ContainerStatuses, false)
+	regular, init := containerDetailLimits(&pod.Spec)
+	result.regular = inspect(pod.Spec.Containers, pod.Status.ContainerStatuses, regular, false)
 	result.RegularExpected, result.RegularReported = result.Expected, result.Reported
-	result.init = inspect(pod.Spec.InitContainers, pod.Status.InitContainerStatuses, true)
+	result.init = inspect(pod.Spec.InitContainers, pod.Status.InitContainerStatuses, init, true)
 	return result
 }
 
 func containerDetails(spec corev1.PodSpec, status *podContainers) []any {
-	result := []any{}
+	regular, init := containerDetailLimits(&spec)
+	result := make([]any, 0, regular+init)
 	if status == nil {
 		status = &podContainers{}
 	}
@@ -142,18 +150,14 @@ func containerDetails(spec corev1.PodSpec, status *podContainers) []any {
 		specs  []corev1.Container
 		states map[string]*corev1.ContainerStatus
 	}{
-		{"regular", spec.Containers, status.regular},
-		{"init", spec.InitContainers, status.init},
+		{"regular", spec.Containers[:regular], status.regular},
+		{"init", spec.InitContainers[:init], status.init},
 	}
 	for _, group := range groups {
-		limit := min(len(group.specs), maxContainersPerGroup, maxContainerDetails-len(result))
-		for _, item := range group.specs[:limit] {
+		for _, item := range group.specs {
 			ports := []any{}
 			for _, port := range item.Ports[:min(len(item.Ports), maxProjectedPorts)] {
-				protocol := port.Protocol
-				if protocol == "" {
-					protocol = corev1.ProtocolTCP
-				}
+				protocol := cmp.Or(port.Protocol, corev1.ProtocolTCP)
 				ports = append(ports, map[string]any{"name": port.Name, "container_port": port.ContainerPort, "protocol": protocol})
 			}
 			entry := map[string]any{
@@ -162,6 +166,9 @@ func containerDetails(spec corev1.PodSpec, status *podContainers) []any {
 				"resources":          map[string]any{"requests": resourceQuantities(item.Resources.Requests), "limits": resourceQuantities(item.Resources.Limits)},
 				"has_liveness_probe": item.LivenessProbe != nil, "has_readiness_probe": item.ReadinessProbe != nil,
 				"has_startup_probe": item.StartupProbe != nil,
+			}
+			if group.kind == "init" && item.RestartPolicy != nil {
+				entry["restart_policy"] = string(*item.RestartPolicy)
 			}
 			if state := group.states[item.Name]; state != nil {
 				entry["ready"] = state.Ready
@@ -471,10 +478,7 @@ func serviceResource(service *corev1.Service) core.Resource {
 func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.Stats) {
 	ports, portNames := []any{}, []string{}
 	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), maxProjectedPorts)] {
-		protocol := string(item.Protocol)
-		if protocol == "" {
-			protocol = "TCP"
-		}
+		protocol := string(cmp.Or(item.Protocol, corev1.ProtocolTCP))
 		ports = append(ports, map[string]any{"name": item.Name, "port": item.Port, "target_port": item.TargetPort.String(),
 			"protocol": protocol, "node_port": item.NodePort})
 		portNames = append(portNames, fmt.Sprintf("%d/%s", item.Port, protocol))

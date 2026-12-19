@@ -40,6 +40,8 @@ func (o *OperationOutcome) Clone() *OperationOutcome {
 	return &cp
 }
 
+const MorePagesNote = "additional API results were not inspected"
+
 // RetainedEvidence returns the decoded observation and any known gap. A nil
 // value means there is no evidence to cite. An empty sample is still evidence.
 func (o Observation) RetainedEvidence() (any, string) {
@@ -74,7 +76,7 @@ func (o Observation) RetainedEvidence() (any, string) {
 		loss = append(loss, fmt.Sprintf("%g KiB observation limit reached", limit/1024))
 	}
 	if m["more_pages"] == true {
-		loss = append(loss, "additional API results were not inspected")
+		loss = append(loss, MorePagesNote)
 	}
 	truncated, missing := ResourceDetailGaps(details)
 	if details["omitted"] == true {
@@ -102,7 +104,7 @@ func ResourceDetailGaps(details map[string]any) (truncated bool, missingStatuses
 		totals := PodContainerTotals(details)
 		rows, _ := details["containers"].([]any)
 		truncated = truncated || len(rows) < totals.Expected
-		missingStatuses = totals.Expected - totals.Reported
+		missingStatuses = totals.Missing()
 	}
 	return truncated, missingStatuses
 }

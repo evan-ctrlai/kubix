@@ -38,6 +38,49 @@ func typeText(m *Model, text string) {
 	}
 }
 
+func TestNamespaceDiscoveryPreservesNavigatedChoice(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		b := &recordingScopeBackend{ctxName: "local", ns: "demo", nsNames: []string{"dev-payments", "payments"}}
+		m := New(context.Background(), b, &recordingInvestigator{}, false)
+		defer m.Close()
+		current := []ContextChoice{{Name: "local", Namespace: "demo", Current: true}}
+		m.ConfigureContexts(current, func(_ context.Context, scope SessionScope) (Session, error) {
+			next := &recordingScopeBackend{ctxName: scope.Context, ns: scope.Namespace}
+			return Session{Backend: next, Investigator: &recordingInvestigator{}}, nil
+		})
+		runCommand(t, m, m.showNamespaces())
+		typeText(m, "pay")
+		press(m, "down")
+		if !strings.Contains(m.namespaceMenuView(), "> dev-payments") {
+			t.Fatal("expected navigation to dev-payments")
+		}
+		want := "dev-payments"
+		m.Update(namespaceListMsg{generation: m.namespaceGeneration, names: []string{"abc-payments", "dev-payments", "payments"}})
+		if !strings.Contains(m.namespaceMenuView(), "> dev-payments") {
+			t.Fatal("discovery moved the highlight to a different namespace")
+		}
+		if removed {
+			m.Update(namespaceListMsg{generation: m.namespaceGeneration, names: []string{"abc-payments"}, limited: true})
+			if cmd := press(m, "enter"); cmd != nil || !strings.Contains(m.namespaceMenuView(), "Choose a namespace") {
+				t.Fatal("removed selection silently switched to a different scope")
+			}
+			typeText(m, "ments") // Manual entry outside the limited results.
+			want = "payments"
+		}
+		open := press(m, "enter")
+		if open == nil {
+			t.Fatalf("could not select namespace %q", want)
+		}
+		_, refresh := m.Update(open())
+		runCommand(t, m, refresh)
+		got := m.backend.(*recordingScopeBackend)
+		if len(got.listScopes) != 1 || got.listScopes[0] != want || m.contexts[0].Namespace != want ||
+			m.contexts[0].Mode != ScopeExplicitNamespace || !strings.Contains(ansi.Strip(m.View()), "local  /  "+want) {
+			t.Errorf("want %q, got LISTs %v, remembered %+v", want, got.listScopes, m.contexts[0])
+		}
+	}
+}
+
 func TestNamespaceSwitchClearsStateAndRejectsOldMessages(t *testing.T) {
 	b := &nsBackend{fakeBackend: newFakeBackend(), ns: "demo", nsNames: []string{"checkout", "demo", "payments"}}
 	old := closingAgent(b.fakeBackend)

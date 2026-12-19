@@ -65,7 +65,8 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 		pods := make([]core.Resource, 0, min(len(podList.Items), 30))
 		for i := range min(len(podList.Items), 30) {
 			item := &podList.Items[i]
-			if item.Spec.NodeName != node.Name || item.Status.Phase == corev1.PodRunning || item.Status.Phase == corev1.PodSucceeded {
+			if (podScope != "" && item.Namespace != podScope) || item.Spec.NodeName != node.Name ||
+				item.Status.Phase == corev1.PodRunning || item.Status.Phase == corev1.PodSucceeded {
 				continue
 			}
 			r, st := podResourceWithStats(item)
