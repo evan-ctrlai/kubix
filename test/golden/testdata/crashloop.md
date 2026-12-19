@@ -25,4 +25,4 @@
 This capture does not establish a root cause. No changes were executed.
 
 ---
-*Redaction: 0 secret(s) scrubbed, 0 sensitive key(s) redacted, 0 terminal control(s) stripped, 0 truncation(s). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*
+*Redactions: 0 (0 secret(s) scrubbed, 0 sensitive key(s) redacted) · Sanitization: 0 (0 terminal control(s) stripped, 0 truncation(s)). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*

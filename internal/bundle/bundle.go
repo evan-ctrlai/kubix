@@ -301,9 +301,16 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 		scope = "namespace/" + b.Target.Name
 	}
 	r := b.RedactionSummary
-	// One-line scannable handover header (target, context, UTC timestamp, redactions).
-	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`\n",
-		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.Total()))
+	// One-line scannable handover header (target, context, UTC timestamp, redactions separate from sanitization).
+	sanitization := ""
+	if r.ControlsStripped > 0 {
+		sanitization += fmt.Sprintf(" · `%d controls stripped`", r.ControlsStripped)
+	}
+	if r.Truncations > 0 {
+		sanitization += fmt.Sprintf(" · `%d truncated`", r.Truncations)
+	}
+	out.WriteString(fmt.Sprintf("**Kubix Incident Bundle** · `%s` · ctx `%s` · `%s` · `%d redacted`%s\n",
+		InlineCapture(scope), InlineCapture(b.Context), b.GeneratedAt.UTC().Format(time.RFC3339), r.RedactedTotal(), sanitization))
 	top := b.topFindings
 	if !b.hasTopFindings {
 		parsed := parseJSONObservations(b.Investigation)
@@ -339,8 +346,8 @@ func RenderMarkdown(b Bundle, verbose bool) string {
 		}
 	}
 
-	out.WriteString(fmt.Sprintf("\n---\n*Redaction: %d secret(s) scrubbed, %d sensitive key(s) redacted, %d terminal control(s) stripped, %d truncation(s). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*\n",
-		r.SecretsRedacted, r.SensitiveKeysRedacted, r.ControlsStripped, r.Truncations))
+	out.WriteString(fmt.Sprintf("\n---\n*Redactions: %d (%d secret(s) scrubbed, %d sensitive key(s) redacted) · Sanitization: %d (%d terminal control(s) stripped, %d truncation(s)). Strictly read-only (zero Secret objects read). Best-effort redaction—review before sharing externally.*\n",
+		r.RedactedTotal(), r.SecretsRedacted, r.SensitiveKeysRedacted, r.SanitizedTotal(), r.ControlsStripped, r.Truncations))
 	return out.String()
 }
 

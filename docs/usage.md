@@ -119,7 +119,14 @@ kubix ask -n prod --target pod/orders-web "is this pod healthy?"
 kubix ask --demo --no-model --format json "why is checkout restarting?"
 ```
 
-Exit codes: `0` completed, `1` runtime/capture error, `2` usage/configuration error.
+Exit codes:
+- `0`: completed, or usable partial evidence / deterministic fallback with explicit gaps.
+- `1`: no usable evidence collected, operation cancelled or timed out, or model failure with no usable answer (when `--out` is set, the existing destination file is preserved).
+- `2`: usage or configuration error (such as invalid target syntax, missing `-n`, empty question, or unconfigured model for a general question; nothing is written to `stdout` or `--out`).
+
+Stream separation: machine-readable output (`--format json`) is written exclusively to `stdout`; progress updates and error diagnostics go to `stderr`.
+
+Redaction and sanitization counters separate credential redactions (`secrets_redacted` + `sensitive_keys_redacted`, shown as `<N> redacted` in the bundle header) from non-secret sanitization (`controls_stripped` + `truncations`, shown separately so size truncations never inflate displayed redaction counts). Counters are accumulated once when cluster fields and logs are projected and remain immutable across repeated rendering.
 
 ## Local Read-Only MCP Server (`kubix mcp`)
 

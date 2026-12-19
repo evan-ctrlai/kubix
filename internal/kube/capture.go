@@ -81,10 +81,20 @@ func (b *Backend) CollectInvestigation(ctx context.Context, target core.Resource
 	default:
 		c, cancel := newCaptureSession(b, ctx, "unsupported", target.Namespace, target, 1, onEvent)
 		defer cancel()
-		defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+		defer c.finish()
 		c.gap("Target resource", "kubernetes", target, "", "Supported investigation kinds: pods, deployments, statefulsets, daemonsets, jobs, services, nodes, namespace")
 		return c.caseData
 	}
+}
+
+func (c *captureSession) finish() {
+	c.caseData.FinishedAt = time.Now().UTC()
+	if out := core.OutcomeFromContextErr(c.ctx.Err()); out != nil {
+		c.caseData.Outcome = out
+		return
+	}
+	out := core.EvaluateInvestigationOutcome(c.caseData)
+	c.caseData.Outcome = &out
 }
 
 func captureRead[T any](c *captureSession, title, source string, ref core.ResourceRef, query string, read func(context.Context) (T, error)) (T, core.Observation) {
@@ -176,6 +186,11 @@ func (c *captureSession) json(value any, observation *core.Observation) string {
 	return `{"omitted":true,"reason":"Structured evidence exceeded the capture limit"}`
 }
 
+func (c *captureSession) resourceWithStats(observation core.Observation, resource core.Resource, stats redact.Stats) core.EvidenceCitation {
+	c.addRedactStats(stats)
+	return c.resource(observation, resource)
+}
+
 func (c *captureSession) resource(observation core.Observation, resource core.Resource) core.EvidenceCitation {
 	observation.Ref = resource.Ref
 	observation.Notes = append(observation.Notes, "Sanitized field subset; environment values, commands, arbitrary annotations, and Secret contents are excluded")
@@ -227,7 +242,8 @@ func (c *captureSession) objectEvents(title string, ref core.ResourceRef, namesp
 		var stats redact.Stats
 		event.Message, stats = redact.TextWithStats(event.Message, 1000)
 		c.addRedactStats(stats)
-		resource := eventResource(&event)
+		resource, resStats := eventResourceWithStats(&event)
+		c.addRedactStats(resStats)
 		if validRef(resource.Ref) {
 			events = append(events, resource)
 		}
@@ -288,7 +304,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, replicaSetResource(obj))
+		res, stats := replicaSetResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 		c.owners(obj.ObjectMeta, ref, false)
 	case "apps/v1/Deployment":
 		ref.Kind = "deployments"
@@ -304,7 +321,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, deploymentResource(obj))
+		res, stats := deploymentResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 	case "apps/v1/StatefulSet":
 		ref.Kind = "statefulsets"
 		obj, observation := captureRead(c, "StatefulSet owner", "kubernetes/statefulsets", ref, query, func(ctx context.Context) (*appsv1.StatefulSet, error) {
@@ -319,7 +337,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, statefulSetResource(obj))
+		res, stats := statefulSetResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 	case "apps/v1/DaemonSet":
 		ref.Kind = "daemonsets"
 		obj, observation := captureRead(c, "DaemonSet owner", "kubernetes/daemonsets", ref, query, func(ctx context.Context) (*appsv1.DaemonSet, error) {
@@ -334,7 +353,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, daemonSetResource(obj))
+		res, stats := daemonSetResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 	case "batch/v1/Job":
 		ref.Kind = "jobs"
 		obj, observation := captureRead(c, "Job owner", "kubernetes/jobs", ref, query, func(ctx context.Context) (*batchv1.Job, error) {
@@ -349,7 +369,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, jobResource(obj))
+		res, stats := jobResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 		// Optionally follow CronJob owner if present.
 		for _, cjOwner := range obj.OwnerReferences {
 			if cjOwner.Controller != nil && *cjOwner.Controller && cjOwner.APIVersion == "batch/v1" && cjOwner.Kind == "CronJob" {
@@ -371,7 +392,8 @@ func (c *captureSession) owners(meta metav1.ObjectMeta, child core.ResourceRef, 
 			return
 		}
 		observation.ResourceVersion = obj.ResourceVersion
-		c.resource(observation, cronJobResource(obj))
+		res, stats := cronJobResourceWithStats(obj)
+		c.resourceWithStats(observation, res, stats)
 	default:
 		c.gap("Workload owner", "kubernetes/owners", child, query, "Controller owner kind "+redact.Text(owner.Kind, 80)+" is not collected in this version")
 	}

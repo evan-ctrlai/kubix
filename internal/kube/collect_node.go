@@ -3,7 +3,6 @@ package kube
 import (
 	"context"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +15,7 @@ import (
 func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "node", "", target, nodeMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	if len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
 		c.gap("Target Node", "kubernetes/nodes", target, "", "A valid Node name is required")
@@ -43,7 +42,8 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, node.ResourceVersion
-	c.resource(obs, nodeResource(node))
+	nodeRes, nodeStats := nodeResourceWithStats(node)
+	c.resourceWithStats(obs, nodeRes, nodeStats)
 
 	// Node events live in the default namespace on standard clusters, or cluster-wide when namespace="".
 	eventNS := b.namespace
@@ -68,7 +68,8 @@ func (b *Backend) collectNode(ctx context.Context, target core.ResourceRef, onEv
 			if item.Spec.NodeName != node.Name || item.Status.Phase == corev1.PodRunning || item.Status.Phase == corev1.PodSucceeded {
 				continue
 			}
-			r := podResource(item)
+			r, st := podResourceWithStats(item)
+			c.addRedactStats(st)
 			pods = append(pods, r)
 			c.addResource(r)
 		}

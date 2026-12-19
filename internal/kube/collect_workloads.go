@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -21,7 +20,7 @@ import (
 func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "deployment", target.Namespace, target, workloadMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	namespace, err := b.scope("deployments", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
@@ -52,7 +51,8 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, dep.ResourceVersion
-	c.resource(obs, deploymentResource(dep))
+	depRes, depStats := deploymentResourceWithStats(dep)
+	c.resourceWithStats(obs, depRes, depStats)
 	c.objectEvents("Deployment events", actual, namespace, dep.UID)
 
 	selectorStr := selectorString(dep.Spec.Selector)
@@ -84,7 +84,8 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 		})
 		rsResources := make([]core.Resource, 0, min(len(owned), 10))
 		for i := 0; i < min(len(owned), 10); i++ {
-			r := replicaSetResource(owned[i].rs)
+			r, st := replicaSetResourceWithStats(owned[i].rs)
+			c.addRedactStats(st)
 			rsResources = append(rsResources, r)
 			c.addResource(r)
 		}
@@ -132,7 +133,7 @@ func (b *Backend) collectDeployment(ctx context.Context, target core.ResourceRef
 func (b *Backend) collectStatefulSet(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "statefulset", target.Namespace, target, workloadMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	namespace, err := b.scope("statefulsets", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
@@ -162,7 +163,8 @@ func (b *Backend) collectStatefulSet(ctx context.Context, target core.ResourceRe
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, sts.ResourceVersion
-	c.resource(obs, statefulSetResource(sts))
+	stsRes, stsStats := statefulSetResourceWithStats(sts)
+	c.resourceWithStats(obs, stsRes, stsStats)
 	c.objectEvents("StatefulSet events", actual, namespace, sts.UID)
 	c.sampleControllerPods("StatefulSet child Pods", actual, namespace, sts.UID, selectorString(sts.Spec.Selector), 2)
 
@@ -188,7 +190,7 @@ func (b *Backend) collectStatefulSet(ctx context.Context, target core.ResourceRe
 func (b *Backend) collectDaemonSet(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "daemonset", target.Namespace, target, workloadMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	namespace, err := b.scope("daemonsets", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
@@ -218,7 +220,8 @@ func (b *Backend) collectDaemonSet(ctx context.Context, target core.ResourceRef,
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, ds.ResourceVersion
-	c.resource(obs, daemonSetResource(ds))
+	dsRes, dsStats := daemonSetResourceWithStats(ds)
+	c.resourceWithStats(obs, dsRes, dsStats)
 	c.objectEvents("DaemonSet events", actual, namespace, ds.UID)
 	c.sampleControllerPods("DaemonSet child Pods", actual, namespace, ds.UID, selectorString(ds.Spec.Selector), 2)
 
@@ -244,7 +247,7 @@ func (b *Backend) collectDaemonSet(ctx context.Context, target core.ResourceRef,
 func (b *Backend) collectJob(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "job", target.Namespace, target, workloadMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	namespace, err := b.scope("jobs", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
@@ -274,7 +277,8 @@ func (b *Backend) collectJob(ctx context.Context, target core.ResourceRef, onEve
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, job.ResourceVersion
-	c.resource(obs, jobResource(job))
+	jobRes, jobStats := jobResourceWithStats(job)
+	c.resourceWithStats(obs, jobRes, jobStats)
 	for _, owner := range job.OwnerReferences {
 		if owner.Controller != nil && *owner.Controller && owner.APIVersion == "batch/v1" && owner.Kind == "CronJob" {
 			c.owners(job.ObjectMeta, actual, false)
@@ -330,7 +334,8 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 	})
 	sample := make([]core.Resource, 0, min(len(owned), 10))
 	for i := 0; i < min(len(unhealthy), 10); i++ {
-		r := podResource(unhealthy[i])
+		r, st := podResourceWithStats(unhealthy[i])
+		c.addRedactStats(st)
 		sample = append(sample, r)
 		c.addResource(r)
 	}
@@ -338,7 +343,8 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		if !isPodHealthy(owned[i]) {
 			continue
 		}
-		r := podResource(owned[i])
+		r, st := podResourceWithStats(owned[i])
+		c.addRedactStats(st)
 		sample = append(sample, r)
 		c.addResource(r)
 	}

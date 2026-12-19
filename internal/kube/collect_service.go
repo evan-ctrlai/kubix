@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -137,7 +136,7 @@ func aggregateEndpointSlices(slices []*discoveryv1.EndpointSlice) endpointAggreg
 func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, onEvent func(string)) *core.Investigation {
 	c, cancel := newCaptureSession(b, ctx, "service", target.Namespace, target, serviceMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	namespace, err := b.scope("services", target.Namespace)
 	if err != nil || namespace == "" || len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
@@ -168,7 +167,8 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 	}
 	c.caseData.Target = actual
 	obs.Ref, obs.ResourceVersion = actual, svc.ResourceVersion
-	svcCit := c.resource(obs, serviceResource(svc))
+	svcRes, svcStats := serviceResourceWithStats(svc)
+	svcCit := c.resourceWithStats(obs, svcRes, svcStats)
 	c.objectEvents("Service events", actual, namespace, svc.UID)
 
 	// Read Service-filtered EndpointSlices.
@@ -191,7 +191,8 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 				continue
 			}
 			matchedSlices = append(matchedSlices, item)
-			r := endpointSliceResource(item)
+			r, st := endpointSliceResourceWithStats(item)
+			c.addRedactStats(st)
 			slices = append(slices, r)
 			c.addResource(r)
 		}
@@ -248,7 +249,8 @@ func (b *Backend) collectService(ctx context.Context, target core.ResourceRef, o
 				if podReady(item) {
 					readyPods++
 				}
-				r := podResource(item)
+				r, st := podResourceWithStats(item)
+				c.addRedactStats(st)
 				podResources = append(podResources, r)
 				c.addResource(r)
 			}

@@ -308,6 +308,10 @@
       "sensitive_keys_redacted": 0,
       "controls_stripped": 0,
       "truncations": 0
+    },
+    "outcome": {
+      "status": "completed",
+      "usable": true
     }
   }
 }

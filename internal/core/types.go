@@ -52,10 +52,12 @@ func ErrorResult(tool, message string) ToolResult {
 }
 
 type Answer struct {
-	Text          string         `json:"text"`
-	Resources     []Resource     `json:"resources"`
-	Evidence      []ToolResult   `json:"evidence"`
-	Investigation *Investigation `json:"investigation,omitempty"`
+	Question      string           `json:"question,omitempty"`
+	Text          string           `json:"text"`
+	Resources     []Resource       `json:"resources"`
+	Evidence      []ToolResult     `json:"evidence"`
+	Investigation *Investigation   `json:"investigation,omitempty"`
+	Outcome       OperationOutcome `json:"outcome,omitempty"`
 }
 
 // Backend deliberately exposes only reads. Empty namespace uses session scope.

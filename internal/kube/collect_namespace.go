@@ -23,7 +23,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 	}
 	c, cancel := newCaptureSession(b, ctx, "namespace", scope, target, namespaceMaxReads, onEvent)
 	defer cancel()
-	defer func() { c.caseData.FinishedAt = time.Now().UTC() }()
+	defer c.finish()
 
 	if err != nil {
 		c.gap("Namespace scope", "kubernetes/namespaces", target, "", err.Error())
@@ -74,7 +74,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		capped := min(len(unhealthyRaw), 20)
 		unhealthy := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			r := podResource(unhealthyRaw[i].pod)
+			r, st := podResourceWithStats(unhealthyRaw[i].pod)
+			c.addRedactStats(st)
 			unhealthy = append(unhealthy, r)
 			c.addResource(r)
 		}
@@ -136,7 +137,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		capped := min(len(unhealthyDeps), 20)
 		degraded := make([]core.Resource, 0, capped)
 		for i := 0; i < capped; i++ {
-			r := deploymentResource(unhealthyDeps[i].dep)
+			r, st := deploymentResourceWithStats(unhealthyDeps[i].dep)
+			c.addRedactStats(st)
 			degraded = append(degraded, r)
 			c.addResource(r)
 		}
@@ -178,7 +180,9 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			}
 			fetched++
 			if len(services) < maxRetainedServices {
-				services = append(services, serviceResource(item))
+				r, st := serviceResourceWithStats(item)
+				c.addRedactStats(st)
+				services = append(services, r)
 			}
 		}
 		retained := len(services)
@@ -247,7 +251,8 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			var stats redact.Stats
 			event.Message, stats = redact.TextWithStats(event.Message, 1000)
 			c.addRedactStats(stats)
-			r := eventResource(&event)
+			r, resStats := eventResourceWithStats(&event)
+			c.addRedactStats(resStats)
 			if validRef(r.Ref) {
 				events = append(events, r)
 			}

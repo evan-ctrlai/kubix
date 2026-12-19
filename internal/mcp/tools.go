@@ -224,7 +224,23 @@ func (s *Server) toolCollectBundle(ctx context.Context, rawArgs json.RawMessage)
 	callCtx, cancel := context.WithTimeout(ctx, s.collectTimeout)
 	defer cancel()
 	inv := collector.CollectInvestigation(callCtx, target, strings.TrimSpace(args.Container), nil)
+	outcome := core.EvaluateInvestigationOutcome(inv)
+	if callCtx.Err() != nil {
+		outcome = *core.OutcomeFromContextErr(callCtx.Err())
+	}
+	if !outcome.Usable {
+		msg := outcome.Message
+		if msg == "" {
+			msg = "no usable cluster evidence was collected"
+		}
+		if len(outcome.Gaps) > 0 {
+			limit := min(len(outcome.Gaps), 5)
+			msg = fmt.Sprintf("%s (%s): %s", msg, outcome.Status, strings.Join(outcome.Gaps[:limit], "; "))
+		}
+		return toolError(msg)
+	}
 	b := bundle.Build(inv, s.version, s.demo)
+	b.Investigation.Outcome = outcome.Clone()
 	s.storeInvestigationOwned(b.Investigation)
 
 	resp := s.baseEnvelope()
@@ -232,6 +248,7 @@ func (s *Server) toolCollectBundle(ctx context.Context, rawArgs json.RawMessage)
 	resp["target"] = b.Target
 	resp["schema_version"] = b.SchemaVersion
 	resp["redaction_summary"] = b.RedactionSummary
+	resp["outcome"] = outcome
 	if format == "json" {
 		resp["bundle"] = b
 	} else {

@@ -27,9 +27,21 @@ func resourceRef(kind string, meta metav1.ObjectMeta) core.ResourceRef {
 	return core.ResourceRef{Kind: kind, Namespace: meta.Namespace, Name: meta.Name, UID: string(meta.UID)}
 }
 
+func finishWithStats(ref core.ResourceRef, status, summary string, details map[string]any) (core.Resource, redact.Stats) {
+	var total, st redact.Stats
+	cleanStatus, st := redact.TextWithStats(status, 100)
+	total.Add(st)
+	cleanSummary, st := redact.TextWithStats(summary, 300)
+	total.Add(st)
+	cleanDetailsVal, st := redact.ValueWithStats(details, 2000)
+	total.Add(st)
+	cleanDetails, _ := cleanDetailsVal.(map[string]any)
+	return core.Resource{Ref: ref, Status: cleanStatus, Summary: cleanSummary, Details: cleanDetails}, total
+}
+
 func finish(ref core.ResourceRef, status, summary string, details map[string]any) core.Resource {
-	return core.Resource{Ref: ref, Status: redact.Text(status, 100), Summary: redact.Text(summary, 300),
-		Details: redact.Value(details, 2000).(map[string]any)}
+	res, _ := finishWithStats(ref, status, summary, details)
+	return res
 }
 
 func containerState(state corev1.ContainerState) map[string]any {
@@ -107,6 +119,11 @@ func containerDetails(spec corev1.PodSpec, status *corev1.PodStatus) []any {
 }
 
 func podResource(pod *corev1.Pod) core.Resource {
+	res, _ := podResourceWithStats(pod)
+	return res
+}
+
+func podResourceWithStats(pod *corev1.Pod) (core.Resource, redact.Stats) {
 	status := string(pod.Status.Phase)
 	if status == "" {
 		status = "Unknown"
@@ -256,7 +273,7 @@ func podResource(pod *corev1.Pod) core.Resource {
 			details["image_pull_refs"] = pullRefs
 		}
 	}
-	return finish(resourceRef("pods", pod.ObjectMeta), status, summary, details)
+	return finishWithStats(resourceRef("pods", pod.ObjectMeta), status, summary, details)
 }
 
 func podPVCRefs(volumes []corev1.Volume) []any {
@@ -351,6 +368,11 @@ func deploymentStatus(deployment *appsv1.Deployment) string {
 }
 
 func deploymentResource(deployment *appsv1.Deployment) core.Resource {
+	res, _ := deploymentResourceWithStats(deployment)
+	return res
+}
+
+func deploymentResourceWithStats(deployment *appsv1.Deployment) (core.Resource, redact.Stats) {
 	desired := int32(1)
 	if deployment.Spec.Replicas != nil {
 		desired = *deployment.Spec.Replicas
@@ -361,7 +383,7 @@ func deploymentResource(deployment *appsv1.Deployment) core.Resource {
 		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
 			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
 	}
-	return finish(resourceRef("deployments", deployment.ObjectMeta), status,
+	return finishWithStats(resourceRef("deployments", deployment.ObjectMeta), status,
 		fmt.Sprintf("Ready %d/%d | updated %d", deployment.Status.ReadyReplicas, desired, deployment.Status.UpdatedReplicas),
 		map[string]any{"created_at": timestamp(deployment.CreationTimestamp), "generation": deployment.Generation,
 			"desired_replicas": desired, "replicas": deployment.Status.Replicas, "ready_replicas": deployment.Status.ReadyReplicas,
@@ -376,6 +398,11 @@ func deploymentResource(deployment *appsv1.Deployment) core.Resource {
 // Keep the representation as narrow as the other resource details: no env,
 // commands, arbitrary annotations, or configuration values.
 func replicaSetResource(replica *appsv1.ReplicaSet) core.Resource {
+	res, _ := replicaSetResourceWithStats(replica)
+	return res
+}
+
+func replicaSetResourceWithStats(replica *appsv1.ReplicaSet) (core.Resource, redact.Stats) {
 	desired := int32(1)
 	if replica.Spec.Replicas != nil {
 		desired = *replica.Spec.Replicas
@@ -392,7 +419,7 @@ func replicaSetResource(replica *appsv1.ReplicaSet) core.Resource {
 		owners = append(owners, map[string]any{"kind": owner.Kind, "name": owner.Name, "uid": string(owner.UID),
 			"controller": owner.Controller != nil && *owner.Controller})
 	}
-	return finish(resourceRef("replicasets", replica.ObjectMeta), status,
+	return finishWithStats(resourceRef("replicasets", replica.ObjectMeta), status,
 		fmt.Sprintf("Ready %d/%d", replica.Status.ReadyReplicas, desired), map[string]any{
 			"created_at": timestamp(replica.CreationTimestamp), "generation": replica.Generation,
 			"observed_generation": replica.Status.ObservedGeneration,
@@ -404,6 +431,11 @@ func replicaSetResource(replica *appsv1.ReplicaSet) core.Resource {
 }
 
 func serviceResource(service *corev1.Service) core.Resource {
+	res, _ := serviceResourceWithStats(service)
+	return res
+}
+
+func serviceResourceWithStats(service *corev1.Service) (core.Resource, redact.Stats) {
 	ports, portNames := []any{}, []string{}
 	for _, item := range service.Spec.Ports[:min(len(service.Spec.Ports), 20)] {
 		protocol := string(item.Protocol)
@@ -422,13 +454,18 @@ func serviceResource(service *corev1.Service) core.Resource {
 	if status == "" {
 		status = "ClusterIP"
 	}
-	return finish(resourceRef("services", service.ObjectMeta), status,
+	return finishWithStats(resourceRef("services", service.ObjectMeta), status,
 		service.Spec.ClusterIP+" | "+strings.Join(portNames, ", "),
 		map[string]any{"created_at": timestamp(service.CreationTimestamp), "cluster_ip": service.Spec.ClusterIP,
 			"ports": ports, "selector": selector, "external_name": service.Spec.ExternalName})
 }
 
 func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
+	res, _ := endpointSliceResourceWithStats(slice)
+	return res
+}
+
+func endpointSliceResourceWithStats(slice *discoveryv1.EndpointSlice) (core.Resource, redact.Stats) {
 	const maxEndpoints = 30
 	ports := []any{}
 	portNames := []string{}
@@ -488,7 +525,7 @@ func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
 	observedEndpoints := min(len(slice.Endpoints), maxEndpoints)
 	summary := fmt.Sprintf("Service %s | endpoints %d | ready %d/%d known in sample of %d | ports %s", serviceName,
 		len(slice.Endpoints), readyCount, readyKnownCount, observedEndpoints, strings.Join(portNames, ", "))
-	return finish(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
+	return finishWithStats(resourceRef("endpointslices", slice.ObjectMeta), "Observed", summary, map[string]any{
 		"service_name": slice.Labels[discoveryv1.LabelServiceName], "address_type": slice.AddressType,
 		"ports": ports, "endpoints": endpoints, "endpoint_count": len(slice.Endpoints),
 		"ready_count_sampled": readyCount, "ready_condition_count_sampled": readyKnownCount,
@@ -501,11 +538,16 @@ func endpointSliceResource(slice *discoveryv1.EndpointSlice) core.Resource {
 }
 
 func eventResource(event *corev1.Event) core.Resource {
+	res, _ := eventResourceWithStats(event)
+	return res
+}
+
+func eventResourceWithStats(event *corev1.Event) (core.Resource, redact.Stats) {
 	status := event.Type
 	if status == "" {
 		status = "Unknown"
 	}
-	return finish(resourceRef("events", event.ObjectMeta), status, event.Reason+": "+event.Message,
+	return finishWithStats(resourceRef("events", event.ObjectMeta), status, event.Reason+": "+event.Message,
 		map[string]any{"created_at": timestamp(event.CreationTimestamp), "reason": event.Reason, "message": event.Message,
 			"count": event.Count, "first_timestamp": timestamp(event.FirstTimestamp), "last_timestamp": timestamp(event.LastTimestamp),
 			"event_time": timestamp(metav1.NewTime(event.EventTime.Time)),
@@ -514,6 +556,11 @@ func eventResource(event *corev1.Event) core.Resource {
 }
 
 func nodeResource(node *corev1.Node) core.Resource {
+	res, _ := nodeResourceWithStats(node)
+	return res
+}
+
+func nodeResourceWithStats(node *corev1.Node) (core.Resource, redact.Stats) {
 	status, conditions := "NotReady", []any{}
 	for _, item := range node.Status.Conditions[:min(len(node.Status.Conditions), 20)] {
 		if item.Type == corev1.NodeReady && item.Status == corev1.ConditionTrue {
@@ -541,12 +588,17 @@ func nodeResource(node *corev1.Node) core.Resource {
 	}
 	ref := resourceRef("nodes", node.ObjectMeta)
 	ref.Namespace = ""
-	return finish(ref, status, summary, map[string]any{"created_at": timestamp(node.CreationTimestamp),
+	return finishWithStats(ref, status, summary, map[string]any{"created_at": timestamp(node.CreationTimestamp),
 		"conditions": conditions, "unschedulable": node.Spec.Unschedulable, "capacity": capacity,
 		"allocatable": allocatable, "taints": taints, "kubelet_version": node.Status.NodeInfo.KubeletVersion})
 }
 
 func statefulSetResource(sts *appsv1.StatefulSet) core.Resource {
+	res, _ := statefulSetResourceWithStats(sts)
+	return res
+}
+
+func statefulSetResourceWithStats(sts *appsv1.StatefulSet) (core.Resource, redact.Stats) {
 	desired := int32(1)
 	if sts.Spec.Replicas != nil {
 		desired = *sts.Spec.Replicas
@@ -591,11 +643,16 @@ func statefulSetResource(sts *appsv1.StatefulSet) core.Resource {
 	if len(vcts) > 0 {
 		details["volume_claim_templates"] = vcts
 	}
-	return finish(resourceRef("statefulsets", sts.ObjectMeta), status,
+	return finishWithStats(resourceRef("statefulsets", sts.ObjectMeta), status,
 		fmt.Sprintf("Ready %d/%d | updated %d", sts.Status.ReadyReplicas, desired, sts.Status.UpdatedReplicas), details)
 }
 
 func daemonSetResource(ds *appsv1.DaemonSet) core.Resource {
+	res, _ := daemonSetResourceWithStats(ds)
+	return res
+}
+
+func daemonSetResourceWithStats(ds *appsv1.DaemonSet) (core.Resource, redact.Stats) {
 	desired := ds.Status.DesiredNumberScheduled
 	ready := ds.Status.NumberReady
 	available := ds.Status.NumberAvailable
@@ -621,7 +678,7 @@ func daemonSetResource(ds *appsv1.DaemonSet) core.Resource {
 		conditions = append(conditions, map[string]any{"type": string(item.Type), "status": string(item.Status),
 			"reason": item.Reason, "message": item.Message, "last_transition_time": timestamp(item.LastTransitionTime)})
 	}
-	return finish(resourceRef("daemonsets", ds.ObjectMeta), status,
+	return finishWithStats(resourceRef("daemonsets", ds.ObjectMeta), status,
 		fmt.Sprintf("Ready %d/%d | unavailable %d", ready, desired, ds.Status.NumberUnavailable),
 		map[string]any{
 			"created_at": timestamp(ds.CreationTimestamp), "generation": ds.Generation,
@@ -634,6 +691,11 @@ func daemonSetResource(ds *appsv1.DaemonSet) core.Resource {
 }
 
 func jobResource(job *batchv1.Job) core.Resource {
+	res, _ := jobResourceWithStats(job)
+	return res
+}
+
+func jobResourceWithStats(job *batchv1.Job) (core.Resource, redact.Stats) {
 	completions := int32(1)
 	if job.Spec.Completions != nil {
 		completions = *job.Spec.Completions
@@ -673,11 +735,16 @@ func jobResource(job *batchv1.Job) core.Resource {
 	if job.Spec.BackoffLimit != nil {
 		details["backoff_limit"] = *job.Spec.BackoffLimit
 	}
-	return finish(resourceRef("jobs", job.ObjectMeta), status,
+	return finishWithStats(resourceRef("jobs", job.ObjectMeta), status,
 		fmt.Sprintf("Succeeded %d/%d | active %d | failed %d", job.Status.Succeeded, completions, job.Status.Active, job.Status.Failed), details)
 }
 
 func cronJobResource(cj *batchv1.CronJob) core.Resource {
+	res, _ := cronJobResourceWithStats(cj)
+	return res
+}
+
+func cronJobResourceWithStats(cj *batchv1.CronJob) (core.Resource, redact.Stats) {
 	status := "Active"
 	if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
 		status = "Suspended"
@@ -693,11 +760,16 @@ func cronJobResource(cj *batchv1.CronJob) core.Resource {
 	if cj.Status.LastSuccessfulTime != nil {
 		details["last_successful_time"] = timestamp(*cj.Status.LastSuccessfulTime)
 	}
-	return finish(resourceRef("cronjobs", cj.ObjectMeta), status,
+	return finishWithStats(resourceRef("cronjobs", cj.ObjectMeta), status,
 		fmt.Sprintf("Schedule %s | active %d", cj.Spec.Schedule, len(cj.Status.Active)), details)
 }
 
 func pvcResource(pvc *corev1.PersistentVolumeClaim) core.Resource {
+	res, _ := pvcResourceWithStats(pvc)
+	return res
+}
+
+func pvcResourceWithStats(pvc *corev1.PersistentVolumeClaim) (core.Resource, redact.Stats) {
 	status := string(pvc.Status.Phase)
 	if status == "" {
 		status = "Unknown"
@@ -722,7 +794,7 @@ func pvcResource(pvc *corev1.PersistentVolumeClaim) core.Resource {
 	if storageClass != "" {
 		summary += " | class " + storageClass
 	}
-	return finish(resourceRef("persistentvolumeclaims", pvc.ObjectMeta), status, summary, map[string]any{
+	return finishWithStats(resourceRef("persistentvolumeclaims", pvc.ObjectMeta), status, summary, map[string]any{
 		"created_at": timestamp(pvc.CreationTimestamp), "phase": status,
 		"volume_name": pvc.Spec.VolumeName, "storage_class": storageClass,
 		"requested_storage": requested, "capacity": capacity, "access_modes": accessModes,
@@ -730,9 +802,14 @@ func pvcResource(pvc *corev1.PersistentVolumeClaim) core.Resource {
 }
 
 func resourceQuotaResource(quota *corev1.ResourceQuota) core.Resource {
+	res, _ := resourceQuotaResourceWithStats(quota)
+	return res
+}
+
+func resourceQuotaResourceWithStats(quota *corev1.ResourceQuota) (core.Resource, redact.Stats) {
 	hard := resourceQuantities(quota.Status.Hard)
 	used := resourceQuantities(quota.Status.Used)
-	return finish(resourceRef("resourcequotas", quota.ObjectMeta), "Observed",
+	return finishWithStats(resourceRef("resourcequotas", quota.ObjectMeta), "Observed",
 		fmt.Sprintf("%d quota keys", len(hard)),
 		map[string]any{"created_at": timestamp(quota.CreationTimestamp), "hard": hard, "used": used})
 }
