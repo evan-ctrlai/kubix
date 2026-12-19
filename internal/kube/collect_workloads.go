@@ -317,33 +317,25 @@ func (c *captureSession) sampleControllerPods(title string, controllerRef core.R
 		c.add(obs)
 		return
 	}
-	owned := make([]*corev1.Pod, 0, min(len(podList.Items), 50))
-	unhealthy := make([]*corev1.Pod, 0, min(len(podList.Items), 16))
+	var healthy, unhealthy []*corev1.Pod
 	for i := range min(len(podList.Items), 50) {
 		item := &podList.Items[i]
 		if !isOwnedByUID(item.ObjectMeta, ownerUID) || item.Namespace != namespace {
 			continue
 		}
-		owned = append(owned, item)
-		if !isPodHealthy(item) {
+		if isPodHealthy(item) {
+			healthy = append(healthy, item)
+		} else {
 			unhealthy = append(unhealthy, item)
 		}
 	}
-	// Prioritize unhealthy Pods first, then newest Pods.
 	sort.SliceStable(unhealthy, func(i, j int) bool {
 		return unhealthy[i].CreationTimestamp.After(unhealthy[j].CreationTimestamp.Time)
 	})
+	owned := append(unhealthy, healthy...)
 	sample := make([]core.Resource, 0, min(len(owned), 10))
-	for i := 0; i < min(len(unhealthy), 10); i++ {
-		r, st := podResourceWithStats(unhealthy[i])
-		c.addRedactStats(st)
-		sample = append(sample, r)
-	}
-	for i := 0; i < len(owned) && len(sample) < 10; i++ {
-		if !isPodHealthy(owned[i]) {
-			continue
-		}
-		r, st := podResourceWithStats(owned[i])
+	for _, pod := range owned[:min(len(owned), 10)] {
+		r, st := podResourceWithStats(pod)
 		c.addRedactStats(st)
 		sample = append(sample, r)
 	}
@@ -466,21 +458,13 @@ func podConditionTrue(conditions []corev1.PodCondition, condType corev1.PodCondi
 }
 
 func isPodHealthy(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
+	return pod != nil && inspectPodContainers(pod).healthy(pod)
+}
+
+func (containers podContainers) healthy(pod *corev1.Pod) bool {
 	if pod.Status.Phase == corev1.PodSucceeded {
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.RestartCount > 0 || (cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0) {
-				return false
-			}
-		}
-		for _, cs := range pod.Status.InitContainerStatuses {
-			if cs.RestartCount > 0 || (cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0) {
-				return false
-			}
-		}
-		return true
+		// Completed containers need not be Ready, but their status must be known.
+		return containers.ZeroRestarts() && !containers.failedExit
 	}
 	if pod.Status.Phase != corev1.PodRunning || len(pod.Spec.Containers) == 0 {
 		return false
@@ -493,30 +477,7 @@ func isPodHealthy(pod *corev1.Pod) bool {
 			return false
 		}
 	}
-	regularStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
-	for _, cs := range pod.Status.ContainerStatuses {
-		regularStatuses[cs.Name] = cs
-	}
-	for _, c := range pod.Spec.Containers {
-		cs, ok := regularStatuses[c.Name]
-		if !ok || !cs.Ready || cs.RestartCount > 0 {
-			return false
-		}
-	}
-	initStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
-	for _, cs := range pod.Status.InitContainerStatuses {
-		initStatuses[cs.Name] = cs
-	}
-	for _, c := range pod.Spec.InitContainers {
-		cs, ok := initStatuses[c.Name]
-		if !ok || cs.RestartCount > 0 {
-			return false
-		}
-		if !cs.Ready && (cs.State.Terminated == nil || cs.State.Terminated.ExitCode != 0) {
-			return false
-		}
-	}
-	return true
+	return containers.AllReady() && containers.ZeroRestarts()
 }
 
 func equalitySelectorString(sel map[string]string) string {

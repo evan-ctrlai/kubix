@@ -3,12 +3,16 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/evan-ctrlai/kubix/internal/bundle"
+	"github.com/evan-ctrlai/kubix/internal/core"
 )
 
 func TestCollectDemoMarkdownAndJSON(t *testing.T) {
@@ -112,6 +116,81 @@ func TestCollectUsageErrorsAndAskDemo(t *testing.T) {
 	}
 	if !strings.Contains(askResp["answer"].(string), "DATABASE_URL") {
 		t.Fatalf("unexpected ask response: %+v", askResp)
+	}
+}
+
+func TestAskMissingExplicitTarget(t *testing.T) {
+	const question = "is this pod healthy?"
+	args := []string{"ask", "--demo", "--target", "pod/does-not-exist", "--format", "json"}
+	for _, q := range []string{question, "show status", "why is checkout restarting?"} {
+		t.Run(q, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(append(args, "--no-model", q), &stdout, &stderr)
+			var got struct {
+				Target    core.ResourceRef
+				Outcome   core.OperationOutcome
+				Resources []core.Resource
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("invalid JSON: %v (stderr=%s)", err, stderr.String())
+			}
+			if code != 1 || got.Outcome.Usable || got.Outcome.Status != core.StatusFailed || len(got.Outcome.Gaps) == 0 {
+				t.Errorf("exit=%d outcome=%+v stderr=%s", code, got.Outcome, stderr.String())
+			}
+			if got.Target.Name != "does-not-exist" || len(got.Resources) != 0 || strings.Contains(stdout.String(), "checkout-7d9b6-x2k9p") || strings.Contains(stdout.String(), "DATABASE_URL") {
+				t.Errorf("substituted evidence for %+v (%d resources)", got.Target, len(got.Resources))
+			}
+		})
+	}
+	t.Run("preserve output file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "answer.json")
+		if err := os.WriteFile(path, []byte("previous answer"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := Run(append(args, "--no-model", "--out", path, question), &stdout, &stderr)
+		got, err := os.ReadFile(path)
+		if err != nil || code != 1 || stdout.Len() != 0 || string(got) != "previous answer" {
+			t.Fatalf("exit=%d stdout=%d preserved=%t err=%v", code, stdout.Len(), string(got) == "previous answer", err)
+		}
+	})
+	t.Run("skip configured model", func(t *testing.T) {
+		t.Setenv("KUBIX_MODEL_API_KEY", "")
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			http.Error(w, "unexpected model call", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		var stdout, stderr bytes.Buffer
+		code := Run(append(args, "--model-url", srv.URL, "--model", "test", question), &stdout, &stderr)
+		if code != 1 || calls.Load() != 0 || !strings.Contains(stdout.String(), "Resource not found") {
+			t.Fatalf("exit=%d calls=%d stderr=%s", code, calls.Load(), stderr.String())
+		}
+	})
+}
+
+func TestAskExplicitTargetWithoutPronoun(t *testing.T) {
+	for _, target := range []string{"pod/catalog-5c8f7-m4q2n", "deploy/catalog", "node/demo-worker-1"} {
+		var stdout, stderr bytes.Buffer
+		code := Run([]string{"ask", "--demo", "--no-model", "--target", target, "show status"}, &stdout, &stderr)
+		_, name, _ := strings.Cut(target, "/")
+		if code != 0 || !strings.Contains(stdout.String(), name) || strings.Contains(stdout.String(), "checkout") {
+			t.Fatalf("target=%s exit=%d stdout=%q stderr=%q", target, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestAskExplicitNamespaceStaysInScope(t *testing.T) {
+	args := []string{"ask", "--demo", "--no-model", "--target"}
+	var stdout, stderr bytes.Buffer
+	if code := Run(append(args, "ns/demo", "show status"), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Namespace incident snapshot") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(append(args, "ns/other", "show status"), &stdout, &stderr); code != 2 || stdout.Len() != 0 {
+		t.Fatalf("out of scope: exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
 

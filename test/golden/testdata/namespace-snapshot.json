@@ -49,6 +49,15 @@
               "type": "Ready"
             }
           ],
+          "container_status": {
+            "expected": 1,
+            "init_ready_or_completed": 0,
+            "regular_expected": 1,
+            "regular_ready": 1,
+            "regular_reported": 1,
+            "reported": 1,
+            "restarts": 4
+          },
           "containers": [
             {
               "has_liveness_probe": false,
@@ -150,7 +159,7 @@
         "state": "sampled",
         "query": "LIST pods namespace=payments limit=100",
         "format": "json",
-        "payload": "{\"fetched_count\":1,\"healthy_count\":0,\"omitted_count\":0,\"retained_count\":1,\"total_sampled\":1,\"truncated\":false,\"unhealthy_count\":1,\"unhealthy_pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"checkout-restarting-1\",\"uid\":\"uid-pod-restart-1\"},\"status\":\"Running\",\"summary\":\"Ready 1/1 | restarts 4 | node worker-01\",\"details\":{\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:30:00Z\",\"message\":\"\",\"reason\":\"\",\"status\":\"True\",\"type\":\"Ready\"}],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"checkout\",\"ports\":[],\"ready\":true,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":4,\"state\":{}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"generation\":0,\"labels\":{\"app\":\"checkout\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-01\",\"owners\":[],\"phase\":\"Running\",\"reason\":\"\",\"restart_policy\":\"\"}}]}"
+        "payload": "{\"fetched_count\":1,\"healthy_count\":0,\"omitted_count\":0,\"retained_count\":1,\"total_sampled\":1,\"truncated\":false,\"unhealthy_count\":1,\"unhealthy_pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"checkout-restarting-1\",\"uid\":\"uid-pod-restart-1\"},\"status\":\"Running\",\"summary\":\"Ready 1/1 | restarts 4 | node worker-01\",\"details\":{\"conditions\":[{\"last_transition_time\":\"2026-12-17T11:30:00Z\",\"message\":\"\",\"reason\":\"\",\"status\":\"True\",\"type\":\"Ready\"}],\"container_status\":{\"expected\":1,\"init_ready_or_completed\":0,\"regular_expected\":1,\"regular_ready\":1,\"regular_reported\":1,\"reported\":1,\"restarts\":4},\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/checkout:2.4.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"checkout\",\"ports\":[],\"ready\":true,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":4,\"state\":{}}],\"created_at\":\"2026-12-17T11:30:00Z\",\"generation\":0,\"labels\":{\"app\":\"checkout\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-01\",\"owners\":[],\"phase\":\"Running\",\"reason\":\"\",\"restart_policy\":\"\"}}]}"
       },
       {
         "id": "O2",

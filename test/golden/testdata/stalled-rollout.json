@@ -179,6 +179,15 @@
         "summary": "Ready 0/1 | restarts 0 | node worker-02",
         "details": {
           "conditions": [],
+          "container_status": {
+            "expected": 1,
+            "init_ready_or_completed": 0,
+            "regular_expected": 1,
+            "regular_ready": 0,
+            "regular_reported": 1,
+            "reported": 1,
+            "restarts": 0
+          },
           "containers": [
             {
               "has_liveness_probe": false,
@@ -319,7 +328,7 @@
         "state": "sampled",
         "query": "LIST pods namespace=payments label_selector=app=payments-api,pod-template-hash=rev4 limit=50",
         "format": "json",
-        "payload": "{\"owned_count\":1,\"pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4-surge1\",\"uid\":\"uid-pod-surge-1\"},\"status\":\"ImagePullBackOff\",\"summary\":\"Ready 0/1 | restarts 0 | node worker-02\",\"details\":{\"conditions\":[],\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{\"waiting\":{\"message\":\"Back-off pulling image \\\"registry.example.internal/payments:v4.2.0\\\"\",\"reason\":\"ImagePullBackOff\"}}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"generation\":0,\"labels\":{\"app\":\"payments-api\",\"pod-template-hash\":\"rev4\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"}],\"phase\":\"Pending\",\"reason\":\"\",\"restart_policy\":\"\"}}],\"truncated\":false,\"unhealthy_count\":1}"
+        "payload": "{\"owned_count\":1,\"pods\":[{\"ref\":{\"kind\":\"pods\",\"namespace\":\"payments\",\"name\":\"payments-api-rev4-surge1\",\"uid\":\"uid-pod-surge-1\"},\"status\":\"ImagePullBackOff\",\"summary\":\"Ready 0/1 | restarts 0 | node worker-02\",\"details\":{\"conditions\":[],\"container_status\":{\"expected\":1,\"init_ready_or_completed\":0,\"regular_expected\":1,\"regular_ready\":0,\"regular_reported\":1,\"reported\":1,\"restarts\":0},\"containers\":[{\"has_liveness_probe\":false,\"has_readiness_probe\":false,\"has_startup_probe\":false,\"image\":\"registry.example.internal/payments:v4.2.0\",\"kind\":\"regular\",\"last_state\":{},\"name\":\"api\",\"ports\":[],\"ready\":false,\"resources\":{\"limits\":{},\"requests\":{}},\"restart_count\":0,\"state\":{\"waiting\":{\"message\":\"Back-off pulling image \\\"registry.example.internal/payments:v4.2.0\\\"\",\"reason\":\"ImagePullBackOff\"}}}],\"created_at\":\"2026-12-17T11:55:00Z\",\"generation\":0,\"labels\":{\"app\":\"payments-api\",\"pod-template-hash\":\"rev4\"},\"labels_truncated\":false,\"message\":\"\",\"node_name\":\"worker-02\",\"owners\":[{\"controller\":true,\"kind\":\"ReplicaSet\",\"name\":\"payments-api-rev4\",\"uid\":\"uid-rs-rev4\"}],\"phase\":\"Pending\",\"reason\":\"\",\"restart_policy\":\"\"}}],\"truncated\":false,\"unhealthy_count\":1}"
       },
       {
         "id": "O6",

@@ -143,7 +143,7 @@ func (b *Backend) collectPod(ctx context.Context, target core.ResourceRef, conta
 		finalInstance = containerInstance(final, logCheckContainer)
 	}
 	containerUnverified := logCheckContainer != "" && (initialInstance == "" || finalInstance == "")
-	containerChanged := verified && logCheckContainer != "" && initialInstance != finalInstance
+	containerChanged := verified && !containerUnverified && initialInstance != finalInstance
 	if final == nil {
 		c.add(identity)
 		c.limit("The final pod identity read failed; log content was discarded because its resource identity could not be verified")

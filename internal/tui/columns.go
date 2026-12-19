@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -100,51 +99,32 @@ func resourceRowCells(r core.Resource, specs []tableColumnSpec, now time.Time) [
 func formatReady(r core.Resource) string {
 	switch r.Ref.Kind {
 	case "pods":
-		containers, ok := r.Details["containers"].([]any)
-		if !ok || len(containers) == 0 {
+		totals := core.PodContainerTotals(r.Details)
+		if totals.RegularReported == 0 {
 			return "—"
 		}
-		ready, total, known := 0, 0, 0
-		for _, item := range containers {
-			c, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if kind, _ := c["kind"].(string); kind == "init" {
-				continue
-			}
-			total++
-			if val, ok := c["ready"].(bool); ok {
-				known++
-				if val {
-					ready++
-				}
-			}
+		ready := strconv.Itoa(totals.RegularReady) + "/" + strconv.Itoa(totals.RegularReported)
+		if totals.RegularReported < totals.RegularExpected {
+			ready += "*"
 		}
-		if total == 0 || known == 0 {
-			return "—"
-		}
-		if known < total {
-			return strconv.Itoa(ready) + "/" + strconv.Itoa(known) + "*"
-		}
-		return strconv.Itoa(ready) + "/" + strconv.Itoa(total)
+		return ready
 	case "deployments", "replicasets", "statefulsets", "daemonsets":
-		ready, rok := asInt(r.Details["ready_replicas"])
-		desired, dok := asInt(r.Details["desired_replicas"])
+		ready, rok := core.DetailInt(r.Details["ready_replicas"])
+		desired, dok := core.DetailInt(r.Details["desired_replicas"])
 		if !rok || !dok {
 			return "—"
 		}
 		return strconv.Itoa(ready) + "/" + strconv.Itoa(desired)
 	case "jobs":
-		succeeded, sok := asInt(r.Details["succeeded"])
-		completions, cok := asInt(r.Details["completions"])
+		succeeded, sok := core.DetailInt(r.Details["succeeded"])
+		completions, cok := core.DetailInt(r.Details["completions"])
 		if !sok || !cok {
 			return "—"
 		}
 		return strconv.Itoa(succeeded) + "/" + strconv.Itoa(completions)
 	case "endpointslices":
-		ready, rok := asInt(r.Details["ready_count_sampled"])
-		total, tok := asInt(r.Details["endpoint_count"])
+		ready, rok := core.DetailInt(r.Details["ready_count_sampled"])
+		total, tok := core.DetailInt(r.Details["endpoint_count"])
 		if !rok || !tok {
 			return "—"
 		}
@@ -158,29 +138,15 @@ func formatRestarts(r core.Resource) string {
 	if r.Ref.Kind != "pods" {
 		return "—"
 	}
-	containers, ok := r.Details["containers"].([]any)
-	if !ok || len(containers) == 0 {
+	totals := core.PodContainerTotals(r.Details)
+	if totals.Reported == 0 {
 		return "—"
 	}
-	restarts, total, known := 0, 0, 0
-	for _, item := range containers {
-		c, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		total++
-		if count, ok := asInt(c["restart_count"]); ok {
-			known++
-			restarts += count
-		}
+	restarts := strconv.FormatInt(totals.Restarts, 10)
+	if !totals.Complete() {
+		restarts += "+"
 	}
-	if total == 0 || known == 0 {
-		return "—"
-	}
-	if known < total {
-		return strconv.Itoa(restarts) + "+"
-	}
-	return strconv.Itoa(restarts)
+	return restarts
 }
 
 func formatResourceAge(r core.Resource, now time.Time) string {
@@ -224,24 +190,6 @@ func formatDurationAge(d time.Duration) string {
 		return strconv.Itoa(int(d.Hours()/24)) + "d"
 	default:
 		return strconv.Itoa(int(d.Hours()/(24*365))) + "y"
-	}
-}
-
-func asInt(value any) (int, bool) {
-	switch v := value.(type) {
-	case int:
-		return v, true
-	case int32:
-		return int(v), true
-	case int64:
-		return int(v), true
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0, false
-		}
-		return int(v), true
-	default:
-		return 0, false
 	}
 }
 

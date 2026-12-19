@@ -28,6 +28,93 @@ type Observation struct {
 	Notes           []string    `json:"notes,omitempty"`
 }
 
+// ContainerTotals covers declared regular and init containers, including
+// those outside the bounded detail list. Only regular containers count in
+// READY. Restart counts include reported statuses from both groups.
+type ContainerTotals struct {
+	Expected, Reported                             int
+	RegularExpected, RegularReported, RegularReady int
+	InitReadyOrCompleted                           int
+	Restarts                                       int64
+}
+
+func (t ContainerTotals) Complete() bool {
+	return t.Expected > 0 && t.Expected == t.Reported
+}
+
+func (t ContainerTotals) AllReady() bool {
+	return t.Complete() && t.RegularExpected > 0 && t.RegularReady == t.RegularExpected &&
+		t.RegularReady+t.InitReadyOrCompleted == t.Expected
+}
+
+func (t ContainerTotals) ZeroRestarts() bool {
+	return t.Complete() && t.Restarts == 0
+}
+
+// DetailInt accepts integer counters from native fixtures and JSON projections.
+func DetailInt(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int32:
+		return int(v), true
+	case int64:
+		if int64(int(v)) == v {
+			return int(v), true
+		}
+	case float64:
+		if float64(int(v)) == v {
+			return int(v), true
+		}
+	}
+	return 0, false
+}
+
+// PodContainerTotals prefers the full projection. Only older v1 captures
+// and demo fixtures need to reconstruct counts from individual rows.
+func PodContainerTotals(details map[string]any) ContainerTotals {
+	var t ContainerTotals
+	if raw, present := details["container_status"]; present {
+		m, _ := raw.(map[string]any)
+		t.Expected, _ = DetailInt(m["expected"])
+		t.RegularExpected, _ = DetailInt(m["regular_expected"])
+		t.RegularReported, _ = DetailInt(m["regular_reported"])
+		t.RegularReady, _ = DetailInt(m["regular_ready"])
+		t.InitReadyOrCompleted, _ = DetailInt(m["init_ready_or_completed"])
+		if restarts, ok := DetailInt(m["restarts"]); ok && restarts >= 0 {
+			t.Restarts = int64(restarts)
+			t.Reported, _ = DetailInt(m["reported"])
+		}
+		return t
+	}
+	rows, _ := details["containers"].([]any)
+	t.Expected = len(rows)
+	for _, raw := range rows {
+		c, _ := raw.(map[string]any)
+		if restarts, ok := DetailInt(c["restart_count"]); ok && restarts >= 0 {
+			t.Reported++
+			t.Restarts += int64(restarts)
+		}
+		if c["kind"] == "init" {
+			state, _ := c["state"].(map[string]any)
+			term, _ := state["terminated"].(map[string]any)
+			exit, terminated := DetailInt(term["exit_code"])
+			if c["ready"] == true || (terminated && exit == 0) {
+				t.InitReadyOrCompleted++
+			}
+			continue
+		}
+		t.RegularExpected++
+		if ready, known := c["ready"].(bool); known {
+			t.RegularReported++
+			if ready {
+				t.RegularReady++
+			}
+		}
+	}
+	return t
+}
+
 // EvidenceCitation addresses a captured observation, an RFC6901 JSON pointer,
 // or an inclusive range of one-based log lines. IDs are local to an investigation.
 type EvidenceCitation struct {

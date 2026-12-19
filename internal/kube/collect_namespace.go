@@ -42,7 +42,7 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 		type rankedPod struct {
 			pod      *corev1.Pod
 			severity int
-			restarts int32
+			restarts int64
 		}
 		unhealthyRaw := make([]rankedPod, 0, min(len(podList.Items), 32))
 		healthyCount := 0
@@ -51,14 +51,15 @@ func (b *Backend) collectNamespace(ctx context.Context, namespace string, onEven
 			if scope != "" && item.Namespace != scope {
 				continue
 			}
-			if isPodHealthy(item) {
+			containers := inspectPodContainers(item)
+			if containers.healthy(item) {
 				healthyCount++
 				continue
 			}
 			unhealthyRaw = append(unhealthyRaw, rankedPod{
 				pod:      item,
 				severity: podSeverity(item),
-				restarts: podTotalRestarts(item),
+				restarts: containers.Restarts,
 			})
 		}
 		sort.SliceStable(unhealthyRaw, func(i, j int) bool {
@@ -269,17 +270,6 @@ func podSeverity(pod *corev1.Pod) int {
 		return 3
 	}
 	return 2
-}
-
-func podTotalRestarts(pod *corev1.Pod) int32 {
-	var total int32
-	for _, cs := range pod.Status.ContainerStatuses {
-		total += cs.RestartCount
-	}
-	for _, cs := range pod.Status.InitContainerStatuses {
-		total += cs.RestartCount
-	}
-	return total
 }
 
 func eventTime(ev *corev1.Event) time.Time {

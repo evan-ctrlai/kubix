@@ -1,18 +1,18 @@
 **Kubix Incident Bundle** · `pods/nightly-rollup-9f4c2 in batch` · ctx `prod-us` · `2026-12-17T12:00:09Z` · `0 redacted`
 **Top findings:** OOMKilled (Ready 0/1 | restarts 3 | node node-mem-01 | last exit OOMKilled)
-`pod-golden-oomkilled` · 8 sources · 40 citations
+`pod-golden-oomkilled` · 8 sources · 41 citations
 
 **CrashLoop investigation · nightly-rollup-9f4c2**
 
 **Captured observations**
 - At capture, pod `nightly-rollup-9f4c2` was **OOMKilled**. [E9]
-- Container `worker` has 3 restarts [E13]; current termination: OOMKilled [E15] (exit 137) [E16]; memory limit: 128Mi [E19].
-- Node `node-mem-01` was **Ready** (CPU 4 | memory 16Gi). [E30] [E31]
-- Node condition `MemoryPressure=True` (KubeletHasInsufficientMemory). [E37]
-- Previous logs · worker report: `2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit`. [E39]
-- Current logs · worker report: `2026-12-17T11:57:00Z INFO loading partition 2026-12-17`. [E40]
-- Captured owning Job `nightly-rollup-20261217`: Succeeded 0/1 | active 0 | failed 3. [E21]
-- Captured owning CronJob `nightly-rollup`: Schedule 0 2 * * * | active 0. [E27]
+- Container `worker` has 3 restarts [E14]; current termination: OOMKilled [E16] (exit 137) [E17]; memory limit: 128Mi [E20].
+- Node `node-mem-01` was **Ready** (CPU 4 | memory 16Gi). [E31] [E32]
+- Node condition `MemoryPressure=True` (KubeletHasInsufficientMemory). [E38]
+- Previous logs · worker report: `2026-12-17T11:56:59Z FATAL: memory allocation failed near 128Mi limit`. [E40]
+- Current logs · worker report: `2026-12-17T11:57:00Z INFO loading partition 2026-12-17`. [E41]
+- Captured owning Job `nightly-rollup-20261217`: Succeeded 0/1 | active 0 | failed 3. [E22]
+- Captured owning CronJob `nightly-rollup`: Schedule 0 2 * * * | active 0. [E28]
 
 **Gaps and limits**
 - Logs and events are bounded samples; capture times, queries and exact limits are available in the evidence viewer.

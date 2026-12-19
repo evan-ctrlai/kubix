@@ -285,7 +285,7 @@ func runAsk(ctx context.Context, opts Options, backend core.Backend, settings co
 			fmt.Fprintln(stderr, "· "+redact.Text(msg, 500))
 		}
 	}
-	answer := investigator.Ask(ctx, question, selected, onEvent)
+	answer := investigator.AskTarget(ctx, question, selected, onEvent)
 	sanitizedQuestion := answer.Question
 	if sanitizedQuestion == "" {
 		sanitizedQuestion = question

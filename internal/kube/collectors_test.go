@@ -252,6 +252,20 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 	}
 
 	nsInv := b.CollectInvestigation(context.Background(), core.ResourceRef{Kind: "namespace", Namespace: "apps", Name: "apps"}, "", nil)
+	for _, inv := range []*core.Investigation{nodeInv, nsInv} {
+		if inv.Outcome.Status != core.StatusPartial || !inv.Outcome.Usable || !strings.Contains(strings.Join(inv.Outcome.Gaps, " "), "container status") {
+			t.Errorf("Pod page missing runtime status gap: %+v", inv.Outcome)
+		}
+		for _, o := range inv.Observations {
+			if o.Source == "kubernetes/pods" {
+				missing, _ := core.JSONPointerValue(o.Payload, "/missing_container_statuses")
+				truncated, _ := core.JSONPointerValue(o.Payload, "/truncated")
+				if missing != float64(1) || truncated != false {
+					t.Errorf("missing status misreported as truncation: %s", o.Payload)
+				}
+			}
+		}
+	}
 	if nsInv.Redactions.SecretsRedacted < 1 {
 		t.Fatalf("expected redaction stats to count scrubbed event secret, got %+v", nsInv.Redactions)
 	}
@@ -262,6 +276,150 @@ func TestCollectNodeHealthAndNamespaceSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(nsBundle.SummaryMarkdown, "Namespace incident snapshot") {
 		t.Fatalf("unexpected namespace summary:\n%s", nsBundle.SummaryMarkdown)
+	}
+}
+
+func TestCompletedRegularContainersAreNotReportedAsIncomplete(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "apps", UID: "worker-1"}}
+	pod.Status.Phase = corev1.PodSucceeded
+	for _, name := range []string{"worker", "helper"} {
+		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
+		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
+			Name: name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+		})
+	}
+	inv := NewWithClient(fake.NewClientset(pod), "lab", "apps").CollectInvestigation(context.Background(), resourceRef("pods", pod.ObjectMeta), "", nil)
+	md := bundle.Build(inv, "test", false).SummaryMarkdown
+	if !strings.Contains(md, "Succeeded") || !strings.Contains(md, "2/2 containers, with 0 restarts reported") || strings.Contains(md, "0 were ready or completed") || !isPodHealthy(pod) {
+		t.Errorf("completed regular containers misrepresented: %s", md)
+	}
+}
+
+func TestNegativeRestartCountCannotCancelObservedRestart(t *testing.T) {
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: "helper"}}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "app", Ready: true, RestartCount: 1},
+				{Name: "helper", Ready: true, RestartCount: -1},
+			},
+		},
+	}
+	r := podResource(pod)
+	check := func(source string) {
+		totals := core.PodContainerTotals(r.Details)
+		if totals.Restarts != 1 || totals.Reported != 1 || totals.Complete() || totals.ZeroRestarts() {
+			t.Errorf("%s let a malformed count hide a restart: %+v", source, totals)
+		}
+	}
+	check("projected totals")
+	row := r.Details["containers"].([]any)[1].(map[string]any)
+	if isPodHealthy(pod) || row["restart_count"] != nil || !strings.Contains(r.Summary, "restarts 1 (partial") {
+		t.Errorf("invalid restart count presented as known: %s, %v", r.Summary, row)
+	}
+	delete(r.Details, "container_status")
+	row["restart_count"] = float64(-1)
+	check("legacy rows")
+}
+
+func TestPodContainerTotalsAcrossDetailLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		regular, init int
+		last          string
+		wantHealthy   bool
+	}{
+		{"regular limit", 20, 0, "restart", false},
+		{"beyond regular limit", 21, 0, "restart", false},
+		{"beyond init limit", 1, 21, "restart", false},
+		{"combined limit", 20, 10, "restart", false},
+		{"beyond combined limit", 20, 11, "restart", false},
+		{"missing regular", 21, 0, "missing", false},
+		{"missing init", 20, 11, "missing", false},
+		{"unready regular", 21, 0, "unready", false},
+		{"unready init", 20, 11, "unready", false},
+		{"observed zero", 20, 0, "ready", true},
+		{"observed zero beyond cap", 20, 11, "ready", true},
+		{"oversized details", 20, 11, "oversized", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "apps", UID: "worker-1"},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+			}
+			total := tc.regular + tc.init
+			for i := range total {
+				name := fmt.Sprintf("worker-%d", i)
+				specs, statuses := &pod.Spec.Containers, &pod.Status.ContainerStatuses
+				status := corev1.ContainerStatus{Name: name, Ready: true}
+				if i >= tc.regular {
+					specs, statuses = &pod.Spec.InitContainers, &pod.Status.InitContainerStatuses
+					status.Ready = false
+					status.State.Terminated = &corev1.ContainerStateTerminated{ExitCode: 0}
+				}
+				*specs = append(*specs, corev1.Container{Name: name, Image: "worker:1"})
+				if tc.last == "oversized" {
+					status.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Message: strings.Repeat("&", 1500)}
+				}
+				if i == total-1 {
+					switch tc.last {
+					case "missing":
+						continue
+					case "unready":
+						status.Ready, status.State.Terminated = false, nil
+					case "restart", "oversized":
+						status.RestartCount = 3
+					}
+				}
+				*statuses = append(*statuses, status)
+			}
+			inv := NewWithClient(fake.NewClientset(pod), "lab", "apps").CollectInvestigation(context.Background(), resourceRef("pods", pod.ObjectMeta), "", nil)
+			b := bundle.Build(inv, "test", false)
+			o := findObservation(t, b.Investigation, "Pod snapshot")
+			a := bundle.AssessCapture(b.Investigation)
+			md := b.SummaryMarkdown
+			if a.Healthy != tc.wantHealthy || isPodHealthy(pod) != tc.wantHealthy || strings.Contains(md, "No active failure") != tc.wantHealthy {
+				t.Errorf("incorrect health assessment: %+v\n%s", a, md)
+			}
+			reported, restarts := total, 0
+			switch tc.last {
+			case "missing":
+				reported--
+				if a.PodContainers.ZeroRestarts() || !strings.Contains(md, fmt.Sprintf("%d/%d", reported, total)) {
+					t.Errorf("missing status presented as known: %s", md)
+				}
+				pod.Status.Phase = corev1.PodSucceeded
+				if isPodHealthy(pod) {
+					t.Error("completed Pod with missing statuses treated as having zero restarts")
+				}
+			case "restart", "oversized":
+				restarts = 3
+				if a.PodContainers.ZeroRestarts() || !strings.Contains(md, "3 restarts") || strings.Contains(md, "zero container restarts") {
+					t.Errorf("lost observed restarts: %s", md)
+				}
+			}
+			raw, _ := core.JSONPointerValue(o.Payload, "/details/container_status")
+			totals, _ := raw.(map[string]any)
+			if len(o.Payload) > observationByteLimit || totals["expected"] != float64(total) || totals["reported"] != float64(reported) || totals["restarts"] != float64(restarts) {
+				t.Fatalf("bad totals or budget: %v, %d bytes", totals, len(o.Payload))
+			}
+			rows, _ := core.JSONPointerValue(o.Payload, "/details/containers")
+			containers, _ := rows.([]any)
+			wantRows := min(30, min(20, tc.regular)+min(20, tc.init))
+			if tc.last == "oversized" {
+				wantRows = 0
+			}
+			if len(containers) != wantRows || (len(containers) < total && !strings.Contains(strings.Join(inv.Outcome.Gaps, " "), "Pod snapshot")) {
+				t.Fatalf("container detail bound or gap: %d/%d, %+v", len(containers), total, inv.Outcome)
+			}
+			for _, cit := range b.Investigation.Citations {
+				if cit.ObservationID == o.ID && cit.JSONPointer == "/details/container_status" && strings.Contains(md, "["+cit.ID+"]") {
+					return
+				}
+			}
+			t.Fatalf("no citation to the actual Pod totals: %s", md)
+		})
 	}
 }
 

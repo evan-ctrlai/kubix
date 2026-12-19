@@ -66,9 +66,6 @@ func (o Observation) RetainedEvidence() (any, string) {
 		return nil, o.Title + ": structured payload omitted"
 	}
 	details, _ := m["details"].(map[string]any)
-	if details["omitted"] == true {
-		return root, o.Title + ": resource details omitted"
-	}
 	var loss []string
 	if n, _ := m["omitted_count"].(float64); n > 0 {
 		loss = append(loss, fmt.Sprintf("%g item(s) omitted", n))
@@ -79,8 +76,14 @@ func (o Observation) RetainedEvidence() (any, string) {
 	if m["more_pages"] == true {
 		loss = append(loss, "additional API results were not inspected")
 	}
-	if m["details_truncated"] == true || ResourceDetailsTruncated(details) {
+	truncated, missing := ResourceDetailGaps(details)
+	if details["omitted"] == true {
+		loss = append(loss, "resource details omitted")
+	} else if m["details_truncated"] == true || truncated {
 		loss = append(loss, "resource details truncated")
+	}
+	if pageMissing, _ := DetailInt(m["missing_container_statuses"]); missing+pageMissing > 0 {
+		loss = append(loss, fmt.Sprintf("missing container statuses: %d", missing+pageMissing))
 	}
 	if len(loss) > 0 {
 		return root, o.Title + ": " + strings.Join(loss, ", ")
@@ -91,10 +94,17 @@ func (o Observation) RetainedEvidence() (any, string) {
 	return root, ""
 }
 
-// ResourceDetailsTruncated reports projection loss for a resource on its own
-// or as a row of a captured page.
-func ResourceDetailsTruncated(details map[string]any) bool {
-	return details["labels_truncated"] == true || details["endpoints_truncated"] == true || details["ports_truncated"] == true
+// ResourceDetailGaps separates projection loss from statuses Kubernetes did
+// not report, for both individual resources and rows of captured pages.
+func ResourceDetailGaps(details map[string]any) (truncated bool, missingStatuses int) {
+	truncated = details["labels_truncated"] == true || details["endpoints_truncated"] == true || details["ports_truncated"] == true
+	if _, present := details["container_status"]; present {
+		totals := PodContainerTotals(details)
+		rows, _ := details["containers"].([]any)
+		truncated = truncated || len(rows) < totals.Expected
+		missingStatuses = totals.Expected - totals.Reported
+	}
+	return truncated, missingStatuses
 }
 
 func (o Observation) sourceOutcome() (bool, string) {

@@ -64,6 +64,31 @@ func TestGuardRequiresExplicitHealthyEvidence(t *testing.T) {
 	}
 }
 
+func TestContainerTotalsReachGuardAndModelBeyondDetailCap(t *testing.T) {
+	ref := captureFixture().inv.Target
+	inv := core.NewKindInvestigation("pod", "test", ref.Namespace, ref)
+	totals := map[string]any{"expected": 21, "reported": 21, "regular_expected": 21, "regular_reported": 21, "regular_ready": 21, "init_ready_or_completed": 0, "restarts": 3}
+	rows := make([]any, 20)
+	for i := range rows {
+		rows[i] = map[string]any{"ready": true, "restart_count": 0}
+	}
+	raw, _ := json.Marshal(core.Resource{Ref: ref, Status: "Running", Details: map[string]any{"containers": rows, "container_status": totals}})
+	inv.AddObservation(core.Observation{Ref: ref, Source: "kubernetes/pods", Format: "json", State: "captured", Payload: string(raw)})
+	inv.AddObservation(core.Observation{Ref: ref, Source: "kubernetes/pods/log", Title: "Previous logs", Format: "log", State: "unavailable"})
+	if reason := conservativeCaptureReason(inv); reason != "" {
+		t.Fatalf("guard suppressed a restart outside the detail sample: %s", reason)
+	}
+	addFocusedCitations(inv)
+	payload, visible := encodeInvestigation(inv)
+	want, _ := json.Marshal(totals)
+	for _, c := range inv.Citations {
+		if c.JSONPointer == "/details/container_status" && visible[c.ID] && citationPayload(inv.Observations[0], c) == string(want) && len(payload) <= MaxToolChars {
+			return
+		}
+	}
+	t.Fatal("bounded model input lost the citation for all 21 containers")
+}
+
 func TestCurrentTerminationHasDistinctCitations(t *testing.T) {
 	b := captureFixture()
 	b.inv.Observations = nil
